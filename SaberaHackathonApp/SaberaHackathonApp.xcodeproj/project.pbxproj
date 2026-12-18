@@ -1,72 +1,142 @@
 // !$*UTF8*$!
 {
 	archiveVersion = 1;
-	classes = {};
-	objectVersion = 77;
+	classes = {
+	};
+	objectVersion = 71;
 	objects = {
-		B10000000000000000000001 = {
+
+/* Begin PBXBuildFile section */
+		B10000000000000000000022 /* SaberaIOS in Frameworks */ = {isa = PBXBuildFile; productRef = B10000000000000000000021 /* SaberaIOS */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		B10000000000000000000009 /* SaberaHackathonApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SaberaHackathonApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		B10000000000000000000018 /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = B10000000000000000000005 /* SaberaHackathonApp */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		B10000000000000000000006 /* SaberaHackathonApp */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (B10000000000000000000018 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = SaberaHackathonApp; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B10000000000000000000015 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000022 /* SaberaIOS in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		B10000000000000000000003 = {
+			isa = PBXGroup;
+			children = (
+				B10000000000000000000006 /* SaberaHackathonApp */,
+				B10000000000000000000004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		B10000000000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B10000000000000000000009 /* SaberaHackathonApp.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		B10000000000000000000005 /* SaberaHackathonApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B10000000000000000000012 /* Build configuration list for PBXNativeTarget "SaberaHackathonApp" */;
+			buildPhases = (
+				B10000000000000000000014 /* Sources */,
+				B10000000000000000000015 /* Frameworks */,
+				B10000000000000000000016 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				B10000000000000000000006 /* SaberaHackathonApp */,
+			);
+			name = SaberaHackathonApp;
+			packageProductDependencies = (
+				B10000000000000000000021 /* SaberaIOS */,
+			);
+			productName = SaberaHackathonApp;
+			productReference = B10000000000000000000009 /* SaberaHackathonApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B10000000000000000000001 /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 1600;
 			};
-			buildConfigurationList = B10000000000000000000002;
+			buildConfigurationList = B10000000000000000000002 /* Build configuration list for PBXProject "SaberaHackathonApp" */;
 			compatibilityVersion = "Xcode 16.0";
 			developmentRegion = ja;
-			knownRegions = (ja, en, Base);
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				ja,
+				en,
+				Base,
+			);
 			mainGroup = B10000000000000000000003;
-			packageReferences = (B10000000000000000000020);
-			productRefGroup = B10000000000000000000004;
+			packageReferences = (
+				B10000000000000000000020 /* XCRemoteSwiftPackageReference "sabera-sdk" */,
+			);
+			productRefGroup = B10000000000000000000004 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (B10000000000000000000005);
+			targets = (
+				B10000000000000000000005 /* SaberaHackathonApp */,
+			);
 		};
-		B10000000000000000000002 = {
-			isa = XCConfigurationList;
-			buildConfigurations = (B10000000000000000000010, B10000000000000000000011);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Debug;
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B10000000000000000000016 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
 		};
-		B10000000000000000000003 = {
-			isa = PBXGroup;
-			children = (B10000000000000000000006, B10000000000000000000004);
-			sourceTree = "<group>";
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B10000000000000000000014 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
 		};
-		B10000000000000000000004 = {
-			isa = PBXGroup;
-			children = (B10000000000000000000009);
-			name = Products;
-			sourceTree = "<group>";
-		};
-		B10000000000000000000005 = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = B10000000000000000000012;
-			buildPhases = (B10000000000000000000014, B10000000000000000000015, B10000000000000000000016);
-			buildRules = ();
-			dependencies = ();
-			fileSystemSynchronizedGroups = (B10000000000000000000006);
-			name = SaberaHackathonApp;
-			packageProductDependencies = (B10000000000000000000021);
-			productName = SaberaHackathonApp;
-			productReference = B10000000000000000000009;
-			productType = "com.apple.product-type.application";
-		};
-		B10000000000000000000006 = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (B10000000000000000000018);
-			path = SaberaHackathonApp;
-			sourceTree = "<group>";
-		};
-		B10000000000000000000009 = {
-			isa = PBXFileReference;
-			explicitFileType = wrapper.application;
-			path = SaberaHackathonApp.app;
-			sourceTree = BUILT_PRODUCTS_DIR;
-		};
-		B10000000000000000000010 = {
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		B10000000000000000000010 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			name = Debug;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ARCHS = arm64;
@@ -78,10 +148,10 @@
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 			};
+			name = Debug;
 		};
-		B10000000000000000000011 = {
+		B10000000000000000000011 /* Release */ = {
 			isa = XCBuildConfiguration;
-			name = Release;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ARCHS = arm64;
@@ -92,79 +162,87 @@
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_VERSION = 5.0;
 			};
+			name = Release;
 		};
-		B10000000000000000000012 = {
+		B10000000000000000000019 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = NZGWCWB6GK;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = SaberaHackathonApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.kam.hackathon.sabera.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		B1000000000000000000001A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = NZGWCWB6GK;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = SaberaHackathonApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.kam.hackathon.sabera.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		B10000000000000000000002 /* Build configuration list for PBXProject "SaberaHackathonApp" */ = {
 			isa = XCConfigurationList;
-			buildConfigurations = (B10000000000000000000019, B1000000000000000000001A);
+			buildConfigurations = (
+				B10000000000000000000010 /* Debug */,
+				B10000000000000000000011 /* Release */,
+			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
-		B10000000000000000000014 = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = ();
-			runOnlyForDeploymentPostprocessing = 0;
+		B10000000000000000000012 /* Build configuration list for PBXNativeTarget "SaberaHackathonApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B10000000000000000000019 /* Debug */,
+				B1000000000000000000001A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
 		};
-		B10000000000000000000015 = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (B10000000000000000000022);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		B10000000000000000000016 = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = ();
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		B10000000000000000000018 = {
-			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (Info.plist);
-			target = B10000000000000000000005;
-		};
-		B10000000000000000000019 = {
-			isa = XCBuildConfiguration;
-			name = Debug;
-			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				ENABLE_PREVIEWS = YES;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = SaberaHackathonApp/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				PRODUCT_BUNDLE_IDENTIFIER = com.hackathon.sabera.app;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				TARGETED_DEVICE_FAMILY = 1;
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		B10000000000000000000020 /* XCRemoteSwiftPackageReference "sabera-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/jig-SABERA/sabera-sdk";
+			requirement = {
+				kind = exactVersion;
+				version = 1.2.1;
 			};
 		};
-		B1000000000000000000001A = {
-			isa = XCBuildConfiguration;
-			name = Release;
-			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				ENABLE_PREVIEWS = YES;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = SaberaHackathonApp/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				PRODUCT_BUNDLE_IDENTIFIER = com.hackathon.sabera.app;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				TARGETED_DEVICE_FAMILY = 1;
-			};
-		};
-		B10000000000000000000020 = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = ../vendor/sabera-sdk;
-		};
-		B10000000000000000000021 = {
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		B10000000000000000000021 /* SaberaIOS */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B10000000000000000000020;
+			package = B10000000000000000000020 /* XCRemoteSwiftPackageReference "sabera-sdk" */;
 			productName = SaberaIOS;
 		};
-		B10000000000000000000022 = {
-			isa = PBXBuildFile;
-			productRef = B10000000000000000000021;
-		};
+/* End XCSwiftPackageProductDependency section */
 	};
-	rootObject = B10000000000000000000001;
+	rootObject = B10000000000000000000001 /* Project object */;
 }
