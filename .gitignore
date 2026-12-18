@@ -1,0 +1,7 @@
+.derived-data/
+.spm-cache/
+vendor/
+.DS_Store
+*.xcuserdata
+xcuserdata/
+DerivedData/
