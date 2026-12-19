@@ -713,7 +713,7 @@ private struct SettingsSheetView: View {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
-                                    Text("動いている間は通知を止める")
+                                    Text("動いている間は誤通知をおさえる")
                                     if store.config.enableMotionSuppression {
                                         Text(store.isMotionSuppressed ? "動き検知中" : "静止")
                                             .font(.caption2.bold())
@@ -723,7 +723,7 @@ private struct SettingsSheetView: View {
                                             .foregroundStyle(store.isMotionSuppressed ? .orange : .green)
                                     }
                                 }
-                                Text("歩行や首振りによる衣擦れ・風切り音の誤通知を防ぎます")
+                                Text("歩行や首振り中は判定を厳しくし、はっきりした音だけ通知します")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
