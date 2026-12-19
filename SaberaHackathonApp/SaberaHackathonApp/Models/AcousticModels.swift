@@ -103,11 +103,13 @@ struct AcousticConfig: Equatable, Codable, Sendable {
     /// so a longer window only gives the user more time between pressing record and making the sound.
     var recordDurationSeconds: Double = 2.0
     /// Cosine similarity threshold (0.0 ... 1.0).
-    var similarityThreshold: Float = 0.70
+    /// 0.74 / 3 hits: with the auto noise floor this gave 0 false alarms and 0 misses in synthetic venue tests,
+    /// and stays closer to Stage 0 (0.78) when Stage 1 is switched off.
+    var similarityThreshold: Float = 0.74
     /// Minimum signal RMS to evaluate matching (prevents silence from matching).
     var minSignalRms: Float = 0.006
     /// Number of consecutive matching frames required before firing an alert.
-    var consecutiveHits: Int = 2
+    var consecutiveHits: Int = 3
     /// Per-slot cooldown interval to prevent duplicate triggers.
     var cooldownSeconds: TimeInterval = 3.0
     /// How long the detected HUD overlay stays visible before auto-returning to Idle.
@@ -117,6 +119,9 @@ struct AcousticConfig: Equatable, Codable, Sendable {
 
     /// Applies calibrated per-band noise-floor subtraction before cosine matching.
     var enableNoiseProfile: Bool = true
+    /// Re-estimates the noise floor automatically (no profile yet, or the venue moved by more than ±6 dB).
+    /// A stale floor makes every band look like signal and causes false-alarm storms (see `NoiseFloorTracker`).
+    var autoNoiseFloor: Bool = true
     /// Gates matching to energetic sound onsets (SNR rise / spectral flux) to reject steady background chatter.
     var enableOnsetGate: Bool = true
     /// Duration of ambient sampling when calibrating the venue noise floor.

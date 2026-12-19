@@ -114,6 +114,8 @@ final class AcousticHudStore {
         var calibrationTargetFrames = 125
         var calibrationRawFrames: [[Float]] = []
         var calibrationRmsValues: [Float] = []
+        /// Bumped whenever slot templates are re-normalized, so the DSP loop drops history built the old way.
+        var normalizationGeneration = 0
     }
 
     init(
@@ -270,25 +272,36 @@ final class AcousticHudStore {
 
     func clearNoiseProfile() {
         cancelNoiseCalibration()
+        discardNoiseProfile()
+        statusMessage = "ノイズ床をクリアしました"
+        sabera.appendLog("Noise profile cleared")
+    }
+
+    private func discardNoiseProfile() {
         noiseProfile = nil
         dspStateLock.withLock { state in
             state.noiseProfile = nil
         }
         onsetGate.reset()
         rebuildAllSlotTemplates()
-        statusMessage = "ノイズ床をクリアしました"
-        sabera.appendLog("Noise profile cleared")
     }
 
     // MARK: - Monitoring Lifecycle
 
     func selectInputSource(_ source: AudioInputSourceKind, restartIfMonitoring: Bool = true) {
         let wasMonitoring = isMonitoring
+        let sourceChanged = source != selectedInputSource
         if wasMonitoring && restartIfMonitoring {
             stopMonitoring()
         }
         selectedInputSource = source
         lastErrorMessage = nil
+
+        // A floor measured on another input (different mic gain / response) is wrong for this one.
+        if sourceChanged && noiseProfile != nil {
+            discardNoiseProfile()
+            sabera.appendLog("Noise profile discarded (input changed to \(source.rawValue))")
+        }
 
         if wasMonitoring && restartIfMonitoring {
             startMonitoring()
@@ -515,6 +528,8 @@ final class AcousticHudStore {
             var recentRms: [Float] = []
             recentRms.reserveCapacity(120)
             var lastUiEmit = Date.distantPast
+            var floorTracker = NoiseFloorTracker()
+            var seenNormalizationGeneration = -1
 
             while !Task.isCancelled {
                 guard buffer.popExact(hopSize, into: &hopChunk) else {
@@ -610,6 +625,7 @@ final class AcousticHudStore {
                     if let profile = cal.completed {
                         recentFrames.removeAll(keepingCapacity: true)
                         recentRms.removeAll(keepingCapacity: true)
+                        floorTracker.reset()
                         onsetGate.reset()
                         await MainActor.run { [weak self] in
                             self?.finishNoiseCalibration(profile: profile)
@@ -630,8 +646,32 @@ final class AcousticHudStore {
                 }
 
                 // 3. Stage 1 NoiseProfile compensation + OnsetGate + Matching
-                let (currentCfg, currentSlots, storedProfile) = sharedLock.withLock {
-                    ($0.config, $0.slots, $0.noiseProfile)
+                let (currentCfg, currentSlots, sharedProfile, normalizationGeneration) = sharedLock.withLock {
+                    ($0.config, $0.slots, $0.noiseProfile, $0.normalizationGeneration)
+                }
+                if normalizationGeneration != seenNormalizationGeneration {
+                    // Templates were re-normalized (profile, strength or toggle changed):
+                    // history built with the old normalization would be compared against the new templates.
+                    seenNormalizationGeneration = normalizationGeneration
+                    recentFrames.removeAll(keepingCapacity: true)
+                    recentRms.removeAll(keepingCapacity: true)
+                }
+
+                var storedProfile = sharedProfile
+                if currentCfg.enableNoiseProfile && currentCfg.autoNoiseFloor,
+                   let refreshed = floorTracker.observe(
+                       rawLogBands: rawBands,
+                       rms: frameRms,
+                       currentProfile: sharedProfile
+                   ),
+                   !Task.isCancelled {
+                    let wasMissing = sharedProfile == nil
+                    sharedLock.withLock { $0.noiseProfile = refreshed }
+                    storedProfile = refreshed
+                    onsetGate.reset()
+                    await MainActor.run { [weak self] in
+                        self?.applyAutoNoiseProfile(refreshed, wasMissing: wasMissing)
+                    }
                 }
                 let activeProfile = currentCfg.enableNoiseProfile ? storedProfile : nil
                 let now = Date()
@@ -790,6 +830,19 @@ final class AcousticHudStore {
         renderIdleNow(forceFull: true)
     }
 
+    /// Applies a profile produced by `NoiseFloorTracker` (first estimate, or the venue got louder/quieter).
+    private func applyAutoNoiseProfile(_ profile: NoiseProfile, wasMissing: Bool) {
+        noiseProfile = profile
+        rebuildAllSlotTemplates()
+        let floorText = String(format: "%.4f", profile.rmsFloor)
+        if !hudState.isDetected && recordingSlotId == nil {
+            statusMessage = wasMissing
+                ? "ノイズ床を自動計測しました (RMS床: \(floorText))"
+                : "会場の音量が変わったため、ノイズ床を自動更新しました (RMS床: \(floorText))"
+        }
+        sabera.appendLog("Noise floor auto-\(wasMissing ? "calibrated" : "updated") (RMS \(floorText))")
+    }
+
     private func cancelRecording() {
         recordingSlotId = nil
         recordingProgress = 0
@@ -815,8 +868,6 @@ final class AcousticHudStore {
     private func rebuildAllSlotTemplates() {
         let activeProfile = config.enableNoiseProfile ? noiseProfile : nil
         let strength = config.noiseSuppressionStrength
-        var changed = false
-
         for idx in slots.indices {
             guard !slots[idx].rawTemplateFrames.isEmpty else { continue }
             slots[idx].templateFrames = Self.buildNormalizedTemplate(
@@ -824,10 +875,11 @@ final class AcousticHudStore {
                 noiseProfile: activeProfile,
                 strength: strength
             )
-            changed = true
         }
-        if changed {
-            syncSlotsToDsp()
+        let snapshot = slots
+        dspStateLock.withLock { state in
+            state.slots = snapshot
+            state.normalizationGeneration &+= 1
         }
     }
 
