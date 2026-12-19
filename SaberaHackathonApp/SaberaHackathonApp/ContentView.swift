@@ -244,6 +244,32 @@ struct ContentView: View {
                     .tint(.blue)
             }
 
+            // 24-band raw log-energy spectrum bars with calibrated noise-floor reference markers
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("24バンド周波数エネルギー")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if store.liveNoiseFloorBands != nil || store.noiseProfile != nil {
+                        HStack(spacing: 4) {
+                            Rectangle()
+                                .fill(Color.orange)
+                                .frame(width: 10, height: 2)
+                            Text("ノイズ床")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                BandEnergySpectrumView(
+                    bandEnergies: store.liveBandEnergies,
+                    noiseFloorBands: store.liveNoiseFloorBands ?? store.noiseProfile?.bandFloors,
+                    bandCount: store.config.bandCount
+                )
+                .frame(height: 54)
+            }
+
             HStack(spacing: 8) {
                 Button {
                     store.startNoiseCalibration()
@@ -542,19 +568,22 @@ struct ContentView: View {
 
             DisclosureGroup("詳細パラメータ (Stage 0 / Stage 1)", isExpanded: $showAdvancedTuning) {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("連続一致フレーム数")
-                            .font(.caption)
-                        Spacer()
-                        Stepper(
-                            "\(store.config.consecutiveHits) hits",
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("連続一致フレーム数")
+                                .font(.caption)
+                            Spacer()
+                            Text("\(store.config.consecutiveHits) hits")
+                                .font(.caption.monospaced())
+                        }
+                        Slider(
                             value: Binding(
-                                get: { store.config.consecutiveHits },
-                                set: { store.config.consecutiveHits = $0 }
+                                get: { Double(store.config.consecutiveHits) },
+                                set: { store.config.consecutiveHits = Int($0.rounded()) }
                             ),
-                            in: 1...6
+                            in: 1...6,
+                            step: 1
                         )
-                        .font(.caption.monospaced())
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
@@ -717,6 +746,68 @@ struct ContentView: View {
         }
         .padding(12)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+/// Lightweight single-Canvas 24-band log-energy bar meter with optional per-band noise-floor markers.
+private struct BandEnergySpectrumView: View {
+    let bandEnergies: [Float]
+    let noiseFloorBands: [Float]?
+    let bandCount: Int
+
+    // Typical natural-log band energy range from FeatureExtractor (log(1e-10) ~= -23 ... ~-1)
+    private let minLogEnergy: Float = -18.0
+    private let maxLogEnergy: Float = -1.0
+
+    var body: some View {
+        Canvas { context, size in
+            let count = max(1, bandCount)
+            let spacing: CGFloat = 2
+            let totalSpacing = spacing * CGFloat(count - 1)
+            let barWidth = max(2, (size.width - totalSpacing) / CGFloat(count))
+            let height = size.height
+
+            let bgRect = CGRect(origin: .zero, size: size)
+            context.fill(
+                Path(roundedRect: bgRect, cornerRadius: 6),
+                with: .color(Color.black.opacity(0.18))
+            )
+
+            for i in 0..<count {
+                let x = CGFloat(i) * (barWidth + spacing)
+                let rawValue = i < bandEnergies.count ? bandEnergies[i] : minLogEnergy
+                let norm = normalizedHeight(for: rawValue)
+                let barHeight = max(2, norm * (height - 4))
+
+                let floorValue: Float? = (noiseFloorBands != nil && i < (noiseFloorBands?.count ?? 0))
+                    ? noiseFloorBands?[i]
+                    : nil
+                let isAboveFloor = floorValue.map { rawValue > $0 } ?? (norm > 0.25)
+
+                let barRect = CGRect(
+                    x: x,
+                    y: height - 2 - barHeight,
+                    width: barWidth,
+                    height: barHeight
+                )
+                let barColor: Color = bandEnergies.isEmpty
+                    ? Color.secondary.opacity(0.25)
+                    : (isAboveFloor ? Color.green : Color.blue.opacity(0.55))
+                context.fill(Path(barRect), with: .color(barColor))
+
+                if let floorValue {
+                    let floorNorm = normalizedHeight(for: floorValue)
+                    let floorY = height - 2 - max(1, floorNorm * (height - 4))
+                    let markerRect = CGRect(x: x, y: floorY - 1, width: barWidth, height: 2)
+                    context.fill(Path(markerRect), with: .color(Color.orange))
+                }
+            }
+        }
+    }
+
+    private func normalizedHeight(for logEnergy: Float) -> CGFloat {
+        let clamped = max(minLogEnergy, min(maxLogEnergy, logEnergy))
+        return CGFloat((clamped - minLogEnergy) / (maxLogEnergy - minLogEnergy))
     }
 }
 

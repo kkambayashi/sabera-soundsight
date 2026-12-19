@@ -7,6 +7,8 @@ private struct DspTelemetrySnapshot: Sendable {
     let rms: Float
     let snrDb: Float
     let isOnsetGateOpen: Bool
+    let rawLogBands: [Float]
+    let noiseFloorBands: [Float]?
     let scoresBySlotId: [UUID: Float]
     let transition: DetectionStateTransition
 }
@@ -47,6 +49,10 @@ final class AcousticHudStore {
     private(set) var inputRms: Float = 0
     private(set) var currentSnrDb: Float = 0
     private(set) var isOnsetGateOpen: Bool = false
+    /// Uncompensated 24-band log-energy values from the latest telemetry snapshot.
+    private(set) var liveBandEnergies: [Float] = []
+    /// Calibrated 24-band noise floor snapshot aligned with `liveBandEnergies` (nil when uncalibrated).
+    private(set) var liveNoiseFloorBands: [Float]?
     private(set) var liveScoresBySlotId: [UUID: Float] = [:]
     /// Short-term peak similarity per slot (held for 3 seconds) so users can read peak match scores easily.
     private(set) var peakScoresBySlotId: [UUID: Float] = [:]
@@ -683,6 +689,8 @@ final class AcousticHudStore {
                         rms: frameRms,
                         snrDb: gateDecision.snrDb,
                         isOnsetGateOpen: gateDecision.isOpen,
+                        rawLogBands: rawBands,
+                        noiseFloorBands: storedProfile?.bandFloors,
                         scoresBySlotId: matchResult?.scoresBySlotId ?? [:],
                         transition: transition
                     )
@@ -715,6 +723,8 @@ final class AcousticHudStore {
         inputRms = snapshot.rms
         currentSnrDb = snapshot.snrDb
         isOnsetGateOpen = snapshot.isOnsetGateOpen
+        liveBandEnergies = snapshot.rawLogBands
+        liveNoiseFloorBands = snapshot.noiseFloorBands
         liveScoresBySlotId = snapshot.scoresBySlotId
         hudState = snapshot.transition.state
 
