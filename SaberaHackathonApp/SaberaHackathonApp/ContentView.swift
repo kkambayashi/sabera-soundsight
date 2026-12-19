@@ -3,8 +3,9 @@ import SwiftUI
 struct ContentView: View {
     let sabera: SaberaService
     @Bindable var store: AcousticHudStore
+    @State private var showSettingsSheet = false
     @State private var showElementBounds = false
-    @State private var showAdvancedTuning = false
+    @State private var testPlaybackUsesSpeaker = true
 
     init(sabera: SaberaService, store: AcousticHudStore) {
         self.sabera = sabera
@@ -13,68 +14,271 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    connectionHeaderCard
-                    hudPreviewCard
-                    audioControlCard
-                    stage1NoiseCard
-                    stage2MatcherCard
-                    soundSlotsCard
-                    simulatorPlaygroundCard
-                    thresholdCard
-                    detectionLogCard
+            ZStack(alignment: .top) {
+                ScrollView {
+                    VStack(spacing: 14) {
+                        statusAndMonitorCard
+                        hudPreviewCard
+                        soundSlotsCard
+                        demoTestSoundCard
+                        notificationHistoryCard
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 10)
                 }
-                .padding(.horizontal)
-                .padding(.vertical, 10)
+
+                // Live smartphone-style push notification overlay when a sound is detected
+                if case .detected(let event) = store.hudState {
+                    detectedNotificationBanner(event: event)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(10)
+                }
             }
-            .navigationTitle("Sound Fingerprint HUD")
+            .animation(.spring(response: 0.32, dampingFraction: 0.84), value: store.hudState)
+            .navigationTitle("Sound HUD")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showSettingsSheet = true
+                    } label: {
+                        Image(systemName: "gearshape.fill")
+                            .overlay(alignment: .topTrailing) {
+                                if store.isMotionSuppressed {
+                                    Circle()
+                                        .fill(Color.orange)
+                                        .frame(width: 8, height: 8)
+                                        .offset(x: 3, y: -3)
+                                }
+                            }
+                    }
+                    .accessibilityLabel("詳細設定")
+                }
+            }
+            .sheet(isPresented: $showSettingsSheet) {
+                SettingsTuningSheet(
+                    sabera: sabera,
+                    store: store,
+                    showElementBounds: $showElementBounds
+                )
+            }
         }
     }
 
-    // MARK: - 1. SABERA Connection Header
+    // MARK: - Live Smartphone Notification Overlay Banner
 
-    private var connectionHeaderCard: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(sabera.isConnected ? Color.green : Color.orange)
-                        .frame(width: 9, height: 9)
-                    Text(sabera.isConnected ? (sabera.deviceName ?? "SABERA Connected") : "未接続（仮想HUDモード）")
-                        .font(.subheadline.bold())
+    private func detectedNotificationBanner(event: DetectionEvent) -> some View {
+        let percent = Int(round(event.confidence * 100))
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.green, Color(red: 0.08, green: 0.65, blue: 0.34)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 44, height: 44)
+                    Image(systemName: event.iconKind.sfSymbolName)
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
                 }
-                HStack(spacing: 10) {
-                    if let battery = sabera.batteryLevel {
-                        Label("\(battery)%", systemImage: "battery.75")
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("SOUND HUD")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("たった今 · \(percent)%")
+                            .font(.caption2.monospaced().bold())
+                            .foregroundStyle(.green)
                     }
-                    Label(store.isMonitoring ? "LIVE" : "STOPPED", systemImage: "waveform")
-                        .foregroundStyle(store.isMonitoring ? .green : .secondary)
-                    Text("Tap: \(sabera.lastGesture)")
+                    Text(event.label)
+                        .font(.headline.bold())
+                        .lineLimit(1)
+                    Text(event.iconKind.notificationSubtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .font(.caption2.monospaced())
-                .foregroundStyle(.secondary)
             }
 
-            Spacer()
-
-            if sabera.isConnected {
-                Button("切断", role: .destructive) {
-                    sabera.disconnect()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            } else {
-                Button("SABERA接続") {
-                    sabera.connect()
+            HStack(spacing: 8) {
+                Button {
+                    store.dismissDetectedAlert()
+                } label: {
+                    Text("OK")
+                        .font(.caption.bold())
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.green)
                 .controlSize(.small)
+
+                if store.config.enableNegativeSuppression {
+                    Button {
+                        store.registerLastDetectionAsNegative()
+                    } label: {
+                        Label("誤検知として学習", systemImage: "hand.raised.slash")
+                            .font(.caption.bold())
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color.green.opacity(0.65), lineWidth: 1.5)
+        )
+        .shadow(color: Color.black.opacity(0.22), radius: 14, y: 6)
+    }
+
+    // MARK: - 1. Connection & Live Monitoring Card
+
+    private var statusAndMonitorCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(sabera.isConnected ? Color.green : Color.orange)
+                            .frame(width: 9, height: 9)
+                        Text(sabera.isConnected ? (sabera.deviceName ?? "SABERA 接続中") : "未接続（仮想HUD）")
+                            .font(.subheadline.bold())
+                    }
+                    HStack(spacing: 10) {
+                        if let battery = sabera.batteryLevel {
+                            Label("\(battery)%", systemImage: "battery.75")
+                        }
+                        Label(store.isMonitoring ? "監視中" : "停止中", systemImage: "waveform")
+                            .foregroundStyle(store.isMonitoring ? .green : .secondary)
+                        Text("受信 \(store.micChunksPerSecond)/s")
+                            .foregroundStyle(micChunkRateColor)
+                    }
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                if sabera.isConnected {
+                    Button("切断", role: .destructive) {
+                        sabera.disconnect()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                } else {
+                    Button("接続") {
+                        sabera.connect()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Picker("音源", selection: Binding(
+                    get: { store.selectedInputSource },
+                    set: { store.selectInputSource($0, restartIfMonitoring: true) }
+                )) {
+                    ForEach(AudioInputSourceKind.allCases) { kind in
+                        Text(kind.rawValue).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Button(store.isMonitoring ? "停止" : "開始") {
+                    store.toggleMonitoring()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(store.isMonitoring ? .red : .green)
+                .controlSize(.small)
+            }
+
+            // Compact live RMS bar + clickable status chips that jump into Settings Sheet
+            VStack(alignment: .leading, spacing: 6) {
+                ProgressView(value: Double(min(1.0, store.inputRms / 0.25)), total: 1.0)
+                    .tint(store.inputRms >= store.config.minSignalRms ? .green : .secondary)
+
+                Button {
+                    showSettingsSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        statusChip(
+                            text: GlassesHUDRenderer.formatSnr(store.currentSnrDb),
+                            color: store.isMonitoring && store.currentSnrDb >= store.config.onsetSnrThresholdDb ? .green : .secondary
+                        )
+                        statusChip(
+                            text: gateStatusLabel,
+                            color: gateStatusColor
+                        )
+                        if store.config.enableMotionSuppression {
+                            statusChip(
+                                text: store.isMotionSuppressed ? "動き検知中" : "IMU静止",
+                                color: store.isMotionSuppressed ? .orange : .green
+                            )
+                        }
+                        if !store.negativeSlots.isEmpty {
+                            statusChip(
+                                text: "除外 \(store.negativeSlots.count)",
+                                color: .red
+                            )
+                        }
+                        Spacer()
+                        HStack(spacing: 3) {
+                            Text("詳細")
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func statusChip(text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.monospaced().bold())
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.16), in: Capsule())
+            .foregroundStyle(color)
+    }
+
+    private var micChunkRateColor: Color {
+        guard store.isMonitoring else { return .secondary }
+        if store.selectedInputSource == .saberaMic {
+            if store.micChunksPerSecond == 0 { return .red }
+            return store.micChunksPerSecond < 40 ? .orange : .green
+        }
+        return store.micChunksPerSecond > 0 ? .green : .orange
+    }
+
+    private var gateStatusLabel: String {
+        if !store.config.enableOnsetGate { return "GATE OFF" }
+        if !store.isMonitoring { return "STANDBY" }
+        return store.isOnsetGateOpen ? "OPEN" : "CLOSED"
+    }
+
+    private var gateStatusColor: Color {
+        if !store.config.enableOnsetGate { return .orange }
+        if !store.isMonitoring { return .secondary }
+        return store.isOnsetGateOpen ? .green : .secondary
     }
 
     // MARK: - 2. 576x360 Monochrome Green HUD Preview
@@ -97,41 +301,27 @@ struct ContentView: View {
                     .font(.caption)
                     .lineLimit(2)
                 Spacer()
-                Button("HUD再描画") {
+                Button("再描画") {
                     store.forceRefreshHud()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
+
                 if sabera.isConnected {
-                    Button("ホーム") {
-                        sabera.closeCanvas()
-                        sabera.returnHome()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-
-                    Button("再起動") {
-                        sabera.rebootGlasses()
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.orange)
-                    .controlSize(.mini)
-                }
-                if store.hudState.isDetected {
-                    Button("確認消去") {
-                        store.dismissDetectedAlert()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-
-                    if store.config.enableNegativeSuppression {
-                        Button("誤検知") {
-                            store.registerLastDetectionAsNegative()
+                    Menu {
+                        Button("ホーム画面に戻す") {
+                            sabera.closeCanvas()
+                            sabera.returnHome()
                         }
-                        .buttonStyle(.bordered)
-                        .tint(.red)
-                        .controlSize(.mini)
+                        Button("グラスを再起動", role: .destructive) {
+                            sabera.rebootGlasses()
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.subheadline)
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
                 }
             }
 
@@ -143,66 +333,301 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 3. Audio Input Source & Real-time RMS Meter
+    // MARK: - 3. Registered Sound Notification Slots (Max 2)
 
-    private var audioControlCard: some View {
+    private var soundSlotsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("音声入力 & モニタリング")
+                Text("通知する音")
                     .font(.headline)
                 Spacer()
-                Button(store.isMonitoring ? "監視停止" : "監視開始") {
-                    store.toggleMonitoring()
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(store.isMonitoring ? .red : .green)
-                .controlSize(.small)
+                Text("\(store.registeredSlotCount)/\(store.slots.count) 登録済")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
             }
 
-            Picker("音源", selection: Binding(
-                get: { store.selectedInputSource },
-                set: { store.selectInputSource($0, restartIfMonitoring: true) }
-            )) {
-                ForEach(AudioInputSourceKind.allCases) { kind in
-                    Text(kind.rawValue).tag(kind)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("入力 RMS レベル")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("受信 \(store.micChunksPerSecond) chunks/s")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(micChunkRateColor)
-                    Text("·")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(String(format: "%.4f", store.inputRms))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(store.inputRms >= store.config.minSignalRms ? .green : .secondary)
-                }
-                ProgressView(value: Double(min(1.0, store.inputRms / 0.25)), total: 1.0)
-                    .tint(.green)
+            ForEach(Array(store.slots.enumerated()), id: \.element.id) { index, slot in
+                slotNotificationCard(index: index, slot: slot)
             }
         }
         .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private var micChunkRateColor: Color {
-        guard store.isMonitoring else { return .secondary }
-        if store.selectedInputSource == .saberaMic {
-            if store.micChunksPerSecond == 0 { return .red }
-            return store.micChunksPerSecond < 40 ? .orange : .green
+    private func slotNotificationCard(index: Int, slot: SoundSlot) -> some View {
+        let score = store.liveScoresBySlotId[slot.id] ?? 0
+        let peakScore = store.peakScoresBySlotId[slot.id] ?? 0
+        let isRecordingThis = store.recordingSlotId == slot.id
+        let isAboveThreshold = slot.isRegistered && score >= store.config.similarityThreshold
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                // Notification-style app icon tile with icon picker menu
+                Menu {
+                    ForEach(SoundIconKind.allCases) { kind in
+                        Button {
+                            store.updateSlotIcon(slotId: slot.id, iconKind: kind)
+                        } label: {
+                            Label(kind.displayName, systemImage: kind.sfSymbolName)
+                        }
+                    }
+                } label: {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(slot.isRegistered ? Color.green.opacity(0.22) : Color.secondary.opacity(0.14))
+                            .frame(width: 42, height: 42)
+                        Image(systemName: slot.iconKind.sfSymbolName)
+                            .font(.body.bold())
+                            .foregroundStyle(slot.isRegistered ? .green : .secondary)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    TextField("通知名 (例: インターホン)", text: Binding(
+                        get: { slot.label },
+                        set: { store.updateSlotLabel(slotId: slot.id, label: $0) }
+                    ))
+                    .font(.subheadline.bold())
+                    .textFieldStyle(.plain)
+
+                    Text(slot.isRegistered ? slot.iconKind.notificationSubtitle : "未登録 · 録音して登録")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(String(format: "%.0f%%", score * 100))
+                        .font(.subheadline.monospaced().bold())
+                        .foregroundStyle(isAboveThreshold ? .green : .primary)
+                    if slot.isRegistered {
+                        Text(String(format: "Peak %.0f%%", peakScore * 100))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            ProgressView(value: Double(score), total: 1.0)
+                .tint(isAboveThreshold ? .green : .blue)
+
+            if isRecordingThis {
+                ProgressView(value: store.recordingProgress, total: 1.0)
+                    .tint(.red)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    store.startRecording(slotId: slot.id)
+                } label: {
+                    Label(
+                        isRecordingThis ? "録音中..." : String(format: "%.0f秒 録音", store.config.recordDurationSeconds),
+                        systemImage: "record.circle"
+                    )
+                    .font(.caption.bold())
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .controlSize(.small)
+                .disabled(store.recordingSlotId != nil || store.isCalibratingNoise)
+
+                Button {
+                    let preset: SimulatedSoundPreset = index == 0 ? .timerChime : .electronicBeep
+                    store.recordSimulatedPreset(preset, into: slot.id)
+                } label: {
+                    Label("テスト登録", systemImage: "waveform.badge.plus")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(store.recordingSlotId != nil || store.isCalibratingNoise)
+
+                if slot.isRegistered {
+                    Button(role: .destructive) {
+                        store.clearSlot(slotId: slot.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(store.recordingSlotId != nil || store.isCalibratingNoise)
+                }
+            }
         }
-        return store.micChunksPerSecond > 0 ? .green : .orange
+        .padding(10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    // MARK: - 4. Stage 1 Venue Noise Mitigation (NoiseProfile & OnsetGate)
+    // MARK: - 4. Quick Demo Sound & Noise Calibration Bar
+
+    private var demoTestSoundCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("テスト音 & 環境ノイズ")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    store.startNoiseCalibration()
+                } label: {
+                    Label(
+                        store.isCalibratingNoise ? "計測中..." : "ノイズ計測",
+                        systemImage: "waveform.path.ecg"
+                    )
+                    .font(.caption.bold())
+                }
+                .buttonStyle(.bordered)
+                .tint(.blue)
+                .controlSize(.mini)
+                .disabled(store.isCalibratingNoise || store.recordingSlotId != nil)
+            }
+
+            if store.isCalibratingNoise {
+                ProgressView(value: store.noiseCalibrationProgress, total: 1.0)
+                    .tint(.blue)
+            }
+
+            Picker("再生方式", selection: $testPlaybackUsesSpeaker) {
+                Text("スピーカー再生（実機用）").tag(true)
+                Text("内部入力（Sim用）").tag(false)
+            }
+            .pickerStyle(.segmented)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(SimulatedSoundPreset.allCases) { preset in
+                    Button {
+                        if testPlaybackUsesSpeaker {
+                            store.playSpeakerTestSound(preset)
+                        } else {
+                            store.playSimulatedSound(preset)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: preset.suggestedIcon.sfSymbolName)
+                                .font(.caption)
+                            Text(preset.rawValue)
+                                .font(.caption.bold())
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(testPlaybackUsesSpeaker ? .green : .blue)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: - 5. Notification-Center Style Detection History
+
+    private var notificationHistoryCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("通知履歴")
+                    .font(.headline)
+                Spacer()
+                if !store.detectionLogs.isEmpty {
+                    Button("クリア") {
+                        store.clearDetectionLogs()
+                    }
+                    .font(.caption)
+                }
+            }
+
+            if store.detectionLogs.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "bell.slash")
+                        .foregroundStyle(.secondary)
+                    Text("検知した音はここに通知として表示されます")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+            } else {
+                ForEach(store.detectionLogs.prefix(8)) { event in
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Color.green.opacity(0.18))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: event.iconKind.sfSymbolName)
+                                .font(.caption.bold())
+                                .foregroundStyle(.green)
+                        }
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(event.label)
+                                .font(.subheadline.bold())
+                                .lineLimit(1)
+                            Text(event.iconKind.notificationSubtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer()
+
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(event.timestamp, style: .time)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                            Text(String(format: "%.0f%%", event.confidence * 100))
+                                .font(.caption2.monospaced().bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.green.opacity(0.18), in: Capsule())
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    .padding(8)
+                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+// MARK: - Settings & Advanced Tuning Sheet (Stage 1 / Stage 2 / IMU / Spectrum / Logs)
+
+private struct SettingsTuningSheet: View {
+    let sabera: SaberaService
+    @Bindable var store: AcousticHudStore
+    @Binding var showElementBounds: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    stage1NoiseCard
+                    stage2MatcherAndImuCard
+                    thresholdAndTuningCard
+                    sdkDebugLogCard
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 10)
+            }
+            .navigationTitle("詳細設定・チューニング")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完了") {
+                        dismiss()
+                    }
+                    .bold()
+                }
+            }
+        }
+    }
+
+    // MARK: Stage 1 Noise Mitigation & 24-Band Spectrum
 
     private var stage1NoiseCard: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -218,7 +643,6 @@ struct ContentView: View {
                 .controlSize(.mini)
             }
 
-            // Live SNR, Gate status, Noise floor summary
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("現在 SNR")
@@ -269,7 +693,6 @@ struct ContentView: View {
                     .tint(.blue)
             }
 
-            // 24-band raw log-energy spectrum bars with calibrated noise-floor reference markers
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("24バンド周波数エネルギー")
@@ -292,7 +715,7 @@ struct ContentView: View {
                     noiseFloorBands: store.liveNoiseFloorBands ?? store.noiseProfile?.bandFloors,
                     bandCount: store.config.bandCount
                 )
-                .frame(height: 54)
+                .frame(height: 58)
             }
 
             HStack(spacing: 8) {
@@ -326,7 +749,6 @@ struct ContentView: View {
                 }
             }
 
-            // Individual toggles so user can keep NoiseProfile or OnsetGate independently
             HStack(spacing: 12) {
                 Toggle("ノイズ床補正", isOn: Binding(
                     get: { store.config.enableNoiseProfile },
@@ -344,8 +766,7 @@ struct ContentView: View {
             if store.config.enableOnsetGate {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
-                        Text("オンセット SNR しきい値")
-                            .font(.caption)
+                        Text("オンセット SNR しきい値").font(.caption)
                         Spacer()
                         Text(String(format: "+%.0f dB", store.config.onsetSnrThresholdDb))
                             .font(.caption.monospaced().bold())
@@ -377,12 +798,12 @@ struct ContentView: View {
         return store.isOnsetGateOpen ? .green : .secondary
     }
 
-    // MARK: - 4.5. Stage 2 DTW & Double-Tap Negative Learning
+    // MARK: Stage 2 Matcher, Negative Learning & IMU Motion Suppression
 
-    private var stage2MatcherCard: some View {
+    private var stage2MatcherAndImuCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("精度強化 & 誤検知学習 (Stage 2)")
+                Text("精度強化 & IMU動き抑制 (Stage 2)")
                     .font(.headline)
                 Spacer()
                 Text(store.config.useDtwMatcher ? "DTW" : "Cosine")
@@ -394,7 +815,7 @@ struct ContentView: View {
             }
 
             HStack(spacing: 12) {
-                Toggle("DTW照合 (速さ吸収)", isOn: Binding(
+                Toggle("DTW照合", isOn: Binding(
                     get: { store.config.useDtwMatcher },
                     set: { store.config.useDtwMatcher = $0 }
                 ))
@@ -409,7 +830,6 @@ struct ContentView: View {
 
             Divider()
 
-            // IMU motion suppression (off by default to verify BLE mic chunk stability on device)
             HStack(spacing: 8) {
                 Toggle("IMU 動き抑制", isOn: Binding(
                     get: { store.config.enableMotionSuppression },
@@ -485,209 +905,29 @@ struct ContentView: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    // MARK: - 5. Registered Sound Slots (Max 2 Slots)
-
-    private var soundSlotsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("登録サウンドスロット (最大2)")
-                    .font(.headline)
-                Spacer()
-                Text("\(store.registeredSlotCount)/\(store.slots.count) 登録済")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-            }
-
-            ForEach(Array(store.slots.enumerated()), id: \.element.id) { index, slot in
-                slotRow(index: index, slot: slot)
-                if index < store.slots.count - 1 {
-                    Divider()
-                }
-            }
+    private var micChunkRateColor: Color {
+        guard store.isMonitoring else { return .secondary }
+        if store.selectedInputSource == .saberaMic {
+            if store.micChunksPerSecond == 0 { return .red }
+            return store.micChunksPerSecond < 40 ? .orange : .green
         }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        return store.micChunksPerSecond > 0 ? .green : .orange
     }
 
-    private func slotRow(index: Int, slot: SoundSlot) -> some View {
-        let score = store.liveScoresBySlotId[slot.id] ?? 0
-        let peakScore = store.peakScoresBySlotId[slot.id] ?? 0
-        let isRecordingThis = store.recordingSlotId == slot.id
-        let isAboveThreshold = slot.isRegistered && score >= store.config.similarityThreshold
+    // MARK: Threshold & Detailed Parameters
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("SLOT \(index + 1)")
-                    .font(.caption2.monospaced().bold())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(slot.isRegistered ? Color.green.opacity(0.2) : Color.secondary.opacity(0.15), in: Capsule())
-                    .foregroundStyle(slot.isRegistered ? .green : .secondary)
-
-                TextField("ラベル (例: TIMER)", text: Binding(
-                    get: { slot.label },
-                    set: { store.updateSlotLabel(slotId: slot.id, label: $0) }
-                ))
-                .textFieldStyle(.roundedBorder)
-                .font(.subheadline.monospaced())
-
-                Picker("Icon", selection: Binding(
-                    get: { slot.iconKind },
-                    set: { store.updateSlotIcon(slotId: slot.id, iconKind: $0) }
-                )) {
-                    ForEach(SoundIconKind.allCases) { kind in
-                        Image(systemName: kind.sfSymbolName).tag(kind)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 112)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text(slot.isRegistered ? "類似度 (\(slot.templateFrames.count) frames)" : "未登録")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if slot.isRegistered {
-                        Text(String(format: "Peak %.0f%%", peakScore * 100))
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(String(format: "%.0f%%", score * 100))
-                        .font(.caption.monospaced().bold())
-                        .foregroundStyle(isAboveThreshold ? .green : .primary)
-                }
-                ProgressView(value: Double(score), total: 1.0)
-                    .tint(isAboveThreshold ? .green : .blue)
-            }
-
-            if isRecordingThis {
-                ProgressView(value: store.recordingProgress, total: 1.0)
-                    .tint(.red)
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    store.startRecording(slotId: slot.id)
-                } label: {
-                    Label(isRecordingThis ? "録音中..." : String(format: "%.0f秒 録音", store.config.recordDurationSeconds), systemImage: "record.circle")
-                        .font(.caption.bold())
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .controlSize(.small)
-                .disabled(store.recordingSlotId != nil || store.isCalibratingNoise)
-
-                Button {
-                    let preset: SimulatedSoundPreset = index == 0 ? .timerChime : .electronicBeep
-                    store.recordSimulatedPreset(preset, into: slot.id)
-                } label: {
-                    Label("テスト音登録", systemImage: "waveform.badge.plus")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(store.recordingSlotId != nil || store.isCalibratingNoise)
-
-                Button(role: .destructive) {
-                    store.clearSlot(slotId: slot.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(!slot.isRegistered || store.recordingSlotId != nil || store.isCalibratingNoise)
-            }
-        }
-    }
-
-    // MARK: - 6. Test Sound Playback (iPhone Speaker & Internal Simulator)
-
-    private var simulatorPlaygroundCard: some View {
+    private var thresholdAndTuningCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("テスト音を鳴らす (実音スピーカー)")
-                    .font(.headline)
-                Spacer()
-                Text("iPhone本体から再生")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-            }
+            Text("パラメータ調整")
+                .font(.headline)
 
-            Text("SABERA Mic 監視中のまま、iPhone スピーカーから実音を鳴らして録音・検知テストができます（音量オン推奨）。")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                ForEach(SimulatedSoundPreset.allCases) { preset in
-                    Button {
-                        store.playSpeakerTestSound(preset)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: preset == .broadbandNoise ? "speaker.wave.2" : "speaker.wave.3.fill")
-                                .font(.caption2)
-                            Text(preset.rawValue)
-                                .font(.caption2.bold())
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(preset == .broadbandNoise ? .orange : .indigo)
-                    .controlSize(.small)
-                }
-            }
-
-            Divider()
-
-            HStack {
-                Text("内部シミュレート入力 (無音テスト)")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("Simulated音源へ切替")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-            }
-
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                ForEach(SimulatedSoundPreset.allCases) { preset in
-                    Button {
-                        store.playSimulatedSound(preset)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: preset == .broadbandNoise ? "aqi.medium" : "play.fill")
-                                .font(.caption2)
-                            Text(preset.rawValue)
-                                .font(.caption2.bold())
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(preset == .broadbandNoise ? .orange : .blue)
-                    .controlSize(.small)
-                }
-            }
-        }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    // MARK: - 7. Threshold & Advanced Parameters
-
-    private var thresholdCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text(store.config.useDtwMatcher ? "一致しきい値 (DTW Similarity)" : "一致しきい値 (Cosine Similarity)")
-                        .font(.subheadline.bold())
+                    Text(store.config.useDtwMatcher ? "一致しきい値 (DTW)" : "一致しきい値 (Cosine)")
+                        .font(.caption.bold())
                     Spacer()
                     Text(String(format: "%.0f%%", store.config.similarityThreshold * 100))
-                        .font(.subheadline.monospaced().bold())
+                        .font(.caption.monospaced().bold())
                 }
                 Slider(
                     value: Binding(
@@ -699,227 +939,186 @@ struct ContentView: View {
                 )
             }
 
-            DisclosureGroup("詳細パラメータ (Stage 0 / 1 / 2)", isExpanded: $showAdvancedTuning) {
-                VStack(alignment: .leading, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("連続一致フレーム数")
-                                .font(.caption)
-                            Spacer()
-                            Text("\(store.config.consecutiveHits) hits")
-                                .font(.caption.monospaced())
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(store.config.consecutiveHits) },
-                                set: { store.config.consecutiveHits = Int($0.rounded()) }
-                            ),
-                            in: 1...6,
-                            step: 1
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("クールダウン秒数").font(.caption)
-                            Spacer()
-                            Text(String(format: "%.1fs", store.config.cooldownSeconds)).font(.caption.monospaced())
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { store.config.cooldownSeconds },
-                                set: { store.config.cooldownSeconds = $0 }
-                            ),
-                            in: 1.0...8.0,
-                            step: 0.5
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("ノイズ床補正強度").font(.caption)
-                            Spacer()
-                            Text(String(format: "%.0f%%", store.config.noiseSuppressionStrength * 100)).font(.caption.monospaced())
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(store.config.noiseSuppressionStrength) },
-                                set: { store.config.noiseSuppressionStrength = Float($0) }
-                            ),
-                            in: 0.0...1.0,
-                            step: 0.05
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("オンセットゲート保持秒数").font(.caption)
-                            Spacer()
-                            Text(String(format: "%.1fs", store.config.onsetHoldSeconds)).font(.caption.monospaced())
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { store.config.onsetHoldSeconds },
-                                set: { store.config.onsetHoldSeconds = $0 }
-                            ),
-                            in: 0.8...3.0,
-                            step: 0.2
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("最小RMSゲート").font(.caption)
-                            Spacer()
-                            Text(String(format: "%.4f", store.config.minSignalRms)).font(.caption.monospaced())
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(store.config.minSignalRms) },
-                                set: { store.config.minSignalRms = Float($0) }
-                            ),
-                            in: 0.001...0.05,
-                            step: 0.001
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("Simulated 会場ノイズ強度").font(.caption)
-                            Spacer()
-                            Text(String(format: "%.3f", store.simulatedNoiseLevel)).font(.caption.monospaced())
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(store.simulatedNoiseLevel) },
-                                set: { store.simulatedNoiseLevel = Float($0) }
-                            ),
-                            in: 0.001...0.08,
-                            step: 0.002
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("負例マージン (Stage 2)").font(.caption)
-                            Spacer()
-                            Text(String(format: "+%.0f%%", store.config.negativeMargin * 100)).font(.caption.monospaced())
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(store.config.negativeMargin) },
-                                set: { store.config.negativeMargin = Float($0) }
-                            ),
-                            in: 0.0...0.20,
-                            step: 0.01
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("IMU 角速度しきい値 (Stage 2)").font(.caption)
-                            Spacer()
-                            Text(String(format: "%.0f deg/s", store.config.motionGyroThresholdDps)).font(.caption.monospaced())
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(store.config.motionGyroThresholdDps) },
-                                set: { store.config.motionGyroThresholdDps = Float($0) }
-                            ),
-                            in: 30...250,
-                            step: 5
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("IMU 動き抑制保持秒数").font(.caption)
-                            Spacer()
-                            Text(String(format: "%.1fs", store.config.motionHoldSeconds)).font(.caption.monospaced())
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { store.config.motionHoldSeconds },
-                                set: { store.config.motionHoldSeconds = $0 }
-                            ),
-                            in: 0.2...1.5,
-                            step: 0.1
-                        )
-                    }
-
-                    Toggle("会場ノイズ床の自動追従 (NoiseFloorTracker)", isOn: Binding(
-                        get: { store.config.autoNoiseFloor },
-                        set: { store.config.autoNoiseFloor = $0 }
-                    ))
-                    .font(.caption)
-
-                    Toggle("HUD右上に SNR 表示 (Stage 1)", isOn: Binding(
-                        get: { store.config.showHudSnr },
-                        set: { store.config.showHudSnr = $0 }
-                    ))
-                    .font(.caption)
-
-                    Toggle("HUD検知アイコンをビットマップ送信 (0x1B Image)", isOn: $store.enableHudIconBitmap)
-                        .font(.caption)
-
-                    Toggle("プレビューに要素枠を表示", isOn: $showElementBounds)
-                        .font(.caption)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("連続一致フレーム数").font(.caption)
+                    Spacer()
+                    Text("\(store.config.consecutiveHits) hits").font(.caption.monospaced())
                 }
-                .padding(.top, 6)
+                Slider(
+                    value: Binding(
+                        get: { Double(store.config.consecutiveHits) },
+                        set: { store.config.consecutiveHits = Int($0.rounded()) }
+                    ),
+                    in: 1...6,
+                    step: 1
+                )
             }
-            .font(.caption.bold())
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("クールダウン秒数").font(.caption)
+                    Spacer()
+                    Text(String(format: "%.1fs", store.config.cooldownSeconds)).font(.caption.monospaced())
+                }
+                Slider(
+                    value: Binding(
+                        get: { store.config.cooldownSeconds },
+                        set: { store.config.cooldownSeconds = $0 }
+                    ),
+                    in: 1.0...8.0,
+                    step: 0.5
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("ノイズ床補正強度").font(.caption)
+                    Spacer()
+                    Text(String(format: "%.0f%%", store.config.noiseSuppressionStrength * 100)).font(.caption.monospaced())
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(store.config.noiseSuppressionStrength) },
+                        set: { store.config.noiseSuppressionStrength = Float($0) }
+                    ),
+                    in: 0.0...1.0,
+                    step: 0.05
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("オンセットゲート保持秒数").font(.caption)
+                    Spacer()
+                    Text(String(format: "%.1fs", store.config.onsetHoldSeconds)).font(.caption.monospaced())
+                }
+                Slider(
+                    value: Binding(
+                        get: { store.config.onsetHoldSeconds },
+                        set: { store.config.onsetHoldSeconds = $0 }
+                    ),
+                    in: 0.8...3.0,
+                    step: 0.2
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("最小RMSゲート").font(.caption)
+                    Spacer()
+                    Text(String(format: "%.4f", store.config.minSignalRms)).font(.caption.monospaced())
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(store.config.minSignalRms) },
+                        set: { store.config.minSignalRms = Float($0) }
+                    ),
+                    in: 0.001...0.05,
+                    step: 0.001
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("Simulated 会場ノイズ強度").font(.caption)
+                    Spacer()
+                    Text(String(format: "%.3f", store.simulatedNoiseLevel)).font(.caption.monospaced())
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(store.simulatedNoiseLevel) },
+                        set: { store.simulatedNoiseLevel = Float($0) }
+                    ),
+                    in: 0.001...0.08,
+                    step: 0.002
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("負例マージン (Stage 2)").font(.caption)
+                    Spacer()
+                    Text(String(format: "+%.0f%%", store.config.negativeMargin * 100)).font(.caption.monospaced())
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(store.config.negativeMargin) },
+                        set: { store.config.negativeMargin = Float($0) }
+                    ),
+                    in: 0.0...0.20,
+                    step: 0.01
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("IMU 角速度しきい値 (Stage 2)").font(.caption)
+                    Spacer()
+                    Text(String(format: "%.0f deg/s", store.config.motionGyroThresholdDps)).font(.caption.monospaced())
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(store.config.motionGyroThresholdDps) },
+                        set: { store.config.motionGyroThresholdDps = Float($0) }
+                    ),
+                    in: 30...250,
+                    step: 5
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("IMU 動き抑制保持秒数").font(.caption)
+                    Spacer()
+                    Text(String(format: "%.1fs", store.config.motionHoldSeconds)).font(.caption.monospaced())
+                }
+                Slider(
+                    value: Binding(
+                        get: { store.config.motionHoldSeconds },
+                        set: { store.config.motionHoldSeconds = $0 }
+                    ),
+                    in: 0.2...1.5,
+                    step: 0.1
+                )
+            }
+
+            Divider()
+
+            Toggle("会場ノイズ床の自動追従 (NoiseFloorTracker)", isOn: Binding(
+                get: { store.config.autoNoiseFloor },
+                set: { store.config.autoNoiseFloor = $0 }
+            ))
+            .font(.caption)
+
+            Toggle("HUD右上に SNR 表示", isOn: Binding(
+                get: { store.config.showHudSnr },
+                set: { store.config.showHudSnr = $0 }
+            ))
+            .font(.caption)
+
+            Toggle("HUD通知アイコンをビットマップ送信 (72×72)", isOn: $store.enableHudIconBitmap)
+                .font(.caption)
+
+            Toggle("プレビューに要素枠を表示", isOn: $showElementBounds)
+                .font(.caption)
         }
         .padding(12)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    // MARK: - 8. Detection Logs
+    // MARK: SDK / BLE Debug Logs
 
-    private var detectionLogCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("検知ログ")
-                    .font(.headline)
-                Spacer()
-                if !store.detectionLogs.isEmpty {
-                    Button("クリア") {
-                        store.clearDetectionLogs()
-                    }
-                    .font(.caption)
-                }
-            }
-
-            if store.detectionLogs.isEmpty {
-                Text("まだ検知イベントはありません")
+    private var sdkDebugLogCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("SDK / BLE ログ")
+                .font(.headline)
+            if sabera.logs.isEmpty {
+                Text("ログはありません")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(store.detectionLogs.prefix(8)) { event in
-                    HStack(spacing: 8) {
-                        Image(systemName: event.iconKind.sfSymbolName)
-                            .foregroundStyle(.green)
-                            .font(.caption)
-                        Text(event.label)
-                            .font(.caption.monospaced().bold())
-                        Text(String(format: "%.0f%%", event.confidence * 100))
-                            .font(.caption2.monospaced())
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.green.opacity(0.18), in: Capsule())
-                        Spacer()
-                        Text(event.timestamp, style: .time)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            if !sabera.logs.isEmpty {
-                Divider()
-                Text("SDK / BLE ログ")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                ForEach(sabera.logs.prefix(5)) { entry in
+                ForEach(sabera.logs.prefix(10)) { entry in
                     HStack(alignment: .top, spacing: 6) {
                         Text(entry.timestamp, style: .time)
                             .font(.caption2.monospaced())

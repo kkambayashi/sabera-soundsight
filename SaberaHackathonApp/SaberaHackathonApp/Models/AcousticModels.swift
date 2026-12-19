@@ -1,34 +1,53 @@
 import Foundation
 
-/// Geometric icon displayed on the 576x360 monochrome green HUD when a sound slot is detected.
+/// Notification icon displayed on the 576x360 monochrome green HUD and iPhone notification banner.
 enum SoundIconKind: String, CaseIterable, Identifiable, Codable, Sendable {
-    case circle
-    case triangle
-    case doubleFrame
+    case doorbell
+    case notification
+    case timer
+    case voiceCall
+
+    // Backwards-compatible aliases used by earlier stages and unit tests.
+    static let doubleFrame: SoundIconKind = .doorbell
+    static let circle: SoundIconKind = .notification
+    static let triangle: SoundIconKind = .timer
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .circle: return "Circle"
-        case .triangle: return "Triangle"
-        case .doubleFrame: return "Double Frame"
+        case .doorbell: return "インターホン"
+        case .notification: return "スマホ通知"
+        case .timer: return "タイマー"
+        case .voiceCall: return "呼びかけ"
         }
     }
 
     var sfSymbolName: String {
         switch self {
-        case .circle: return "circle.circle"
-        case .triangle: return "exclamationmark.triangle"
-        case .doubleFrame: return "square.on.square"
+        case .doorbell: return "bell.and.waves.left.and.right.fill"
+        case .notification: return "iphone.radiowaves.left.and.right"
+        case .timer: return "timer"
+        case .voiceCall: return "person.wave.2.fill"
+        }
+    }
+
+    /// Short 1-line description shown below the title on both the glasses HUD and iPhone notification banner.
+    var notificationSubtitle: String {
+        switch self {
+        case .doorbell: return "玄関チャイムを検知"
+        case .notification: return "通知・着信音を検知"
+        case .timer: return "アラーム音を検知"
+        case .voiceCall: return "呼びかけの声を検知"
         }
     }
 
     var asciiGlyph: String {
         switch self {
-        case .circle: return "(O)"
-        case .triangle: return "/!\\"
-        case .doubleFrame: return "[#]"
+        case .doorbell: return "[BELL]"
+        case .notification: return "[MSG]"
+        case .timer: return "[TIME]"
+        case .voiceCall: return "[CALL]"
         }
     }
 }

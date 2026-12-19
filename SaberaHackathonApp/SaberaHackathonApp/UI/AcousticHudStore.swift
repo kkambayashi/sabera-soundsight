@@ -185,8 +185,8 @@ final class AcousticHudStore {
         self.dspStateLock = OSAllocatedUnfairLock(initialState: DspSharedState(config: config))
 
         let defaultSlots = [
-            SoundSlot(label: "DOORBELL", iconKind: .doubleFrame),
-            SoundSlot(label: "NOTIFY", iconKind: .circle)
+            SoundSlot(label: "インターホン", iconKind: .doorbell),
+            SoundSlot(label: "スマホ通知", iconKind: .notification)
         ]
         self.slots = defaultSlots
 
@@ -548,7 +548,11 @@ final class AcousticHudStore {
     /// and immediately enrolls it into the given slot via the real DSP pipeline.
     func recordSimulatedPreset(_ preset: SimulatedSoundPreset, into slotId: UUID) {
         guard let idx = slots.firstIndex(where: { $0.id == slotId }) else { return }
-        if slots[idx].label.isEmpty || slots[idx].label == "DOORBELL" || slots[idx].label == "NOTIFY" || slots[idx].label == "TIMER" || slots[idx].label == "CHIME" {
+        let defaultLabels: Set<String> = [
+            "", "DOORBELL", "NOTIFY", "TIMER", "CHIME",
+            "インターホン", "スマホ通知", "キッチンタイマー", "周囲の雑音"
+        ]
+        if defaultLabels.contains(slots[idx].label) {
             slots[idx].label = preset.suggestedLabel
         }
         slots[idx].iconKind = preset.suggestedIcon

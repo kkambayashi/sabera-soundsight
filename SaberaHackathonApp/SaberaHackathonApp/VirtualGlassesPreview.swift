@@ -106,10 +106,12 @@ struct VirtualGlassesPreview: View {
                         } else {
                             ForEach(items) { item in
                                 Text(item.text)
-                                    .font(.system(size: max(11, 24 * scale), weight: .medium, design: .monospaced))
+                                    .font(.system(size: max(11, 22 * scale), weight: item.height >= 54 ? .bold : .medium, design: .monospaced))
                                     .foregroundStyle(hudGreen)
                                     .shadow(color: hudGreen.opacity(0.5), radius: 3)
                                     .lineSpacing(4 * scale)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                     .frame(
                                         width: CGFloat(item.width) * scaleX,
                                         height: CGFloat(item.height) * scaleY,

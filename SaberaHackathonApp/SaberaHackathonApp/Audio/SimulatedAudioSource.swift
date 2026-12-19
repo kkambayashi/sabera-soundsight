@@ -12,19 +12,19 @@ enum SimulatedSoundPreset: String, CaseIterable, Identifiable, Sendable {
 
     var suggestedLabel: String {
         switch self {
-        case .timerChime: return "DOORBELL"
-        case .electronicBeep: return "NOTIFY"
-        case .doorAlarm: return "TIMER"
-        case .broadbandNoise: return "NOISE"
+        case .timerChime: return "インターホン"
+        case .electronicBeep: return "スマホ通知"
+        case .doorAlarm: return "キッチンタイマー"
+        case .broadbandNoise: return "周囲の雑音"
         }
     }
 
     var suggestedIcon: SoundIconKind {
         switch self {
-        case .timerChime: return .doubleFrame
-        case .electronicBeep: return .circle
-        case .doorAlarm: return .triangle
-        case .broadbandNoise: return .circle
+        case .timerChime: return .doorbell
+        case .electronicBeep: return .notification
+        case .doorAlarm: return .timer
+        case .broadbandNoise: return .voiceCall
         }
     }
 }
