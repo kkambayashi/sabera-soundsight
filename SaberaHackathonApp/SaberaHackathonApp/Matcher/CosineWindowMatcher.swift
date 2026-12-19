@@ -17,8 +17,8 @@ struct CosineWindowMatcher: SoundMatcher {
     }
 
     func match(recentFrames: [[Float]], slots: [SoundSlot]) -> MatchResult? {
-        let activeSlots = slots.filter { !$0.templateFrames.isEmpty && !$0.isNegative }
-        guard !activeSlots.isEmpty, !recentFrames.isEmpty else {
+        let positiveSlots = slots.filter { !$0.templateFrames.isEmpty && !$0.isNegative }
+        guard !positiveSlots.isEmpty, !recentFrames.isEmpty else {
             return nil
         }
 
@@ -26,7 +26,7 @@ struct CosineWindowMatcher: SoundMatcher {
         var bestSlot: SoundSlot?
         var bestScore: Float = -1
 
-        for slot in activeSlots {
+        for slot in positiveSlots {
             let score = bestWindowSimilarity(recentFrames: recentFrames, template: slot.templateFrames)
             scoresBySlotId[slot.id] = score
             if score > bestScore {
@@ -35,11 +35,22 @@ struct CosineWindowMatcher: SoundMatcher {
             }
         }
 
+        // Stage 2: also evaluate registered negative examples if present
+        let negativeSlots = slots.filter { !$0.templateFrames.isEmpty && $0.isNegative }
+        var bestNegativeScore: Float = 0
+        for neg in negativeSlots {
+            let score = bestWindowSimilarity(recentFrames: recentFrames, template: neg.templateFrames)
+            if score > bestNegativeScore {
+                bestNegativeScore = score
+            }
+        }
+
         guard let bestSlot else { return nil }
         return MatchResult(
             bestSlot: bestSlot,
             bestScore: max(0, bestScore),
-            scoresBySlotId: scoresBySlotId
+            scoresBySlotId: scoresBySlotId,
+            bestNegativeScore: max(0, bestNegativeScore)
         )
     }
 

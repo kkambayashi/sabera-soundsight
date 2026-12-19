@@ -10,6 +10,7 @@ private struct DspTelemetrySnapshot: Sendable {
     let rawLogBands: [Float]
     let noiseFloorBands: [Float]?
     let scoresBySlotId: [UUID: Float]
+    let bestNegativeScore: Float
     let transition: DetectionStateTransition
 }
 
@@ -54,6 +55,10 @@ final class AcousticHudStore {
     /// Calibrated 24-band noise floor snapshot aligned with `liveBandEnergies` (nil when uncalibrated).
     private(set) var liveNoiseFloorBands: [Float]?
     private(set) var liveScoresBySlotId: [UUID: Float] = [:]
+    /// Highest similarity against learned negative examples on the latest frame (Stage 2).
+    private(set) var liveNegativeScore: Float = 0
+    /// Learned false-positive acoustic patterns (Stage 2, max 8 FIFO).
+    private(set) var negativeSlots: [SoundSlot] = []
     /// Short-term peak similarity per slot (held for 3 seconds) so users can read peak match scores easily.
     private(set) var peakScoresBySlotId: [UUID: Float] = [:]
     private var peakScoreTimestampBySlotId: [UUID: Date] = [:]
@@ -94,13 +99,18 @@ final class AcousticHudStore {
     private let ringBuffer = RingBuffer<Float>(capacity: 32_768, repeating: 0)
     private let extractor: FeatureExtractor
     private let onsetGate: OnsetGate
-    private let matcher: any SoundMatcher
+    private let cosineMatcher: any SoundMatcher
+    private let dtwMatcher: any SoundMatcher
     private let stateMachine: DetectionStateMachine
     private let dspQueue = DispatchQueue(label: "com.sabera.acoustic.dsp", qos: .userInitiated)
     private let dspStateLock: OSAllocatedUnfairLock<DspSharedState>
 
     private var dspLoopTask: Task<Void, Never>?
     private var hudTickTask: Task<Void, Never>?
+    private var negativeFeedbackTask: Task<Void, Never>?
+    private var isShowingNegativeFeedback = false
+
+    private static let maxNegativeSlots = 8
 
     private struct DspSharedState: Sendable {
         var config: AcousticConfig
@@ -114,6 +124,8 @@ final class AcousticHudStore {
         var calibrationTargetFrames = 125
         var calibrationRawFrames: [[Float]] = []
         var calibrationRmsValues: [Float] = []
+        /// Raw 24-band frames captured at the moment of the latest detection for Stage 2 double-tap negative learning.
+        var lastTriggeredRawFrames: [[Float]] = []
         /// Bumped whenever slot templates are re-normalized, so the DSP loop drops history built the old way.
         var normalizationGeneration = 0
     }
@@ -121,7 +133,8 @@ final class AcousticHudStore {
     init(
         sabera: SaberaService,
         config: AcousticConfig = AcousticConfig(),
-        matcher: any SoundMatcher = CosineWindowMatcher()
+        cosineMatcher: any SoundMatcher = CosineWindowMatcher(),
+        dtwMatcher: any SoundMatcher = DTWWindowMatcher()
     ) {
         self.sabera = sabera
         self.config = config
@@ -133,7 +146,8 @@ final class AcousticHudStore {
             bandCount: config.bandCount
         )
         self.onsetGate = OnsetGate(config: config)
-        self.matcher = matcher
+        self.cosineMatcher = cosineMatcher
+        self.dtwMatcher = dtwMatcher
         self.stateMachine = DetectionStateMachine(config: config)
         self.dspStateLock = OSAllocatedUnfairLock(initialState: DspSharedState(config: config))
 
@@ -190,8 +204,17 @@ final class AcousticHudStore {
     private func bindSaberaCallbacks() {
         sabera.onGesture = { [weak self] gesture in
             guard let self else { return }
-            if gesture == .singleTap || gesture == .doubleTap {
+            switch gesture {
+            case .singleTap:
                 self.dismissDetectedAlert()
+            case .doubleTap:
+                if self.config.enableNegativeSuppression {
+                    self.registerLastDetectionAsNegative()
+                } else {
+                    self.dismissDetectedAlert()
+                }
+            case .hold:
+                break
             }
         }
         sabera.onConnectionChanged = { [weak self] connected in
@@ -216,7 +239,10 @@ final class AcousticHudStore {
         case .idle:
             renderIdleNow(forceFull: true)
         case .detected(let event):
-            hudRenderer.renderDetected(event: event)
+            hudRenderer.renderDetected(
+                event: event,
+                showNegativeHint: config.enableNegativeSuppression
+            )
         }
         sabera.appendLog("HUD refreshed -> \(stateBadgeText)")
     }
@@ -489,7 +515,7 @@ final class AcousticHudStore {
 
     func dismissDetectedAlert() {
         dspQueue.async { [weak self, stateMachine] in
-            let transition = stateMachine.dismissAlert()
+            let transition = stateMachine.dismissAlert(now: Date())
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.hudState = transition.state
@@ -499,6 +525,74 @@ final class AcousticHudStore {
                 }
             }
         }
+    }
+
+    /// Stage 2: marks the active or recently-dismissed (<= 2 s) detection as a false positive,
+    /// enrolls its captured raw frames as a negative template, and flashes confirmation on the HUD.
+    func registerLastDetectionAsNegative() {
+        let now = Date()
+        let (candidate, transition) = stateMachine.consumeNegativeCandidate(now: now)
+        hudState = transition.state
+
+        guard let candidate else {
+            if transition.stateChanged {
+                renderIdleNow(forceFull: true)
+            } else {
+                statusMessage = "学習できる直近の検知がありません（消去後2秒以内）"
+            }
+            return
+        }
+
+        let rawFrames = dspStateLock.withLock { $0.lastTriggeredRawFrames }
+        guard rawFrames.count >= 4 else {
+            statusMessage = "負例フレームが不足していたため学習できませんでした"
+            renderIdleNow(forceFull: true)
+            return
+        }
+
+        let activeProfile = config.enableNoiseProfile ? noiseProfile : nil
+        let normalized = Self.buildNormalizedTemplate(
+            rawFrames: rawFrames,
+            noiseProfile: activeProfile,
+            strength: config.noiseSuppressionStrength
+        )
+
+        let negSlot = SoundSlot(
+            label: "NEG(\(candidate.label))",
+            iconKind: .triangle,
+            templateFrames: normalized,
+            rawTemplateFrames: rawFrames,
+            isNegative: true
+        )
+        negativeSlots.append(negSlot)
+        if negativeSlots.count > Self.maxNegativeSlots {
+            negativeSlots.removeFirst(negativeSlots.count - Self.maxNegativeSlots)
+        }
+        syncSlotsToDsp()
+
+        let count = negativeSlots.count
+        statusMessage = "誤検知を学習しました（負例 \(count)件）"
+        sabera.appendLog("Negative learned from \(candidate.label) (\(rawFrames.count)f, total \(count))")
+
+        negativeFeedbackTask?.cancel()
+        isShowingNegativeFeedback = true
+        hudRenderer.renderNegativeLearned(totalNegativeCount: count)
+        negativeFeedbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1100))
+            guard !Task.isCancelled, let self else { return }
+            self.isShowingNegativeFeedback = false
+            if !self.hudState.isDetected {
+                self.renderIdleNow(forceFull: true)
+            }
+        }
+    }
+
+    func clearNegativeSlots() {
+        negativeSlots.removeAll()
+        liveNegativeScore = 0
+        syncSlotsToDsp()
+        statusMessage = "学習済み負例をクリアしました"
+        sabera.appendLog("Negative slots cleared")
     }
 
     func clearDetectionLogs() {
@@ -515,7 +609,8 @@ final class AcousticHudStore {
         let buffer = ringBuffer
         let extractor = extractor
         let onsetGate = onsetGate
-        let matcher = matcher
+        let cosineMatcher = cosineMatcher
+        let dtwMatcher = dtwMatcher
         let stateMachine = stateMachine
         let sharedLock = dspStateLock
 
@@ -525,6 +620,8 @@ final class AcousticHudStore {
             hopChunk.reserveCapacity(hopSize)
             var recentFrames: [[Float]] = []
             recentFrames.reserveCapacity(120)
+            var recentRawFrames: [[Float]] = []
+            recentRawFrames.reserveCapacity(120)
             var recentRms: [Float] = []
             recentRms.reserveCapacity(120)
             var lastUiEmit = Date.distantPast
@@ -580,6 +677,7 @@ final class AcousticHudStore {
                         )
                     }
                     recentFrames.removeAll(keepingCapacity: true)
+                    recentRawFrames.removeAll(keepingCapacity: true)
                     recentRms.removeAll(keepingCapacity: true)
                     continue
                 }
@@ -624,6 +722,7 @@ final class AcousticHudStore {
                 if let cal = calibrationResult {
                     if let profile = cal.completed {
                         recentFrames.removeAll(keepingCapacity: true)
+                        recentRawFrames.removeAll(keepingCapacity: true)
                         recentRms.removeAll(keepingCapacity: true)
                         floorTracker.reset()
                         onsetGate.reset()
@@ -654,6 +753,7 @@ final class AcousticHudStore {
                     // history built with the old normalization would be compared against the new templates.
                     seenNormalizationGeneration = normalizationGeneration
                     recentFrames.removeAll(keepingCapacity: true)
+                    recentRawFrames.removeAll(keepingCapacity: true)
                     recentRms.removeAll(keepingCapacity: true)
                 }
 
@@ -693,20 +793,23 @@ final class AcousticHudStore {
                     featureVector = FeatureExtractor.normalizeBands(rawBands)
                 }
 
-                // Always keep rolling feature & RMS history fresh so onset edges have full pre-context
+                // Always keep rolling feature, raw-band & RMS history fresh so onset edges have full pre-context
                 recentFrames.append(featureVector)
+                recentRawFrames.append(rawBands)
                 recentRms.append(frameRms)
                 let maxTemplateLen = currentSlots.map(\.templateFrames.count).max() ?? 32
                 let maxHistory = max(48, maxTemplateLen + 14)
                 if recentFrames.count > maxHistory {
                     let dropCount = recentFrames.count - maxHistory
                     recentFrames.removeFirst(dropCount)
+                    recentRawFrames.removeFirst(min(dropCount, recentRawFrames.count))
                     recentRms.removeFirst(min(dropCount, recentRms.count))
                 }
 
+                let activeMatcher: any SoundMatcher = currentCfg.useDtwMatcher ? dtwMatcher : cosineMatcher
                 let matchResult: MatchResult?
                 if gateDecision.isOpen {
-                    matchResult = matcher.match(recentFrames: recentFrames, slots: currentSlots)
+                    matchResult = activeMatcher.match(recentFrames: recentFrames, slots: currentSlots)
                 } else {
                     matchResult = nil
                 }
@@ -722,6 +825,16 @@ final class AcousticHudStore {
                     now: now
                 )
 
+                // Stage 2: capture the matched raw frames on trigger so a double-tap can learn it as negative
+                if let triggered = transition.triggeredEvent {
+                    let captureLen = min(recentRawFrames.count, max(12, min(40, matchResult?.bestSlot.templateFrames.count ?? 28)))
+                    let capturedRaw = Array(recentRawFrames.suffix(captureLen))
+                    _ = triggered
+                    sharedLock.withLock { state in
+                        state.lastTriggeredRawFrames = capturedRaw
+                    }
+                }
+
                 let shouldEmitUi = transition.stateChanged || now.timeIntervalSince(lastUiEmit) >= 0.07
                 if shouldEmitUi {
                     lastUiEmit = now
@@ -732,6 +845,7 @@ final class AcousticHudStore {
                         rawLogBands: rawBands,
                         noiseFloorBands: storedProfile?.bandFloors,
                         scoresBySlotId: matchResult?.scoresBySlotId ?? [:],
+                        bestNegativeScore: matchResult?.bestNegativeScore ?? 0,
                         transition: transition
                     )
                     await MainActor.run { [weak self] in
@@ -766,6 +880,7 @@ final class AcousticHudStore {
         liveBandEnergies = snapshot.rawLogBands
         liveNoiseFloorBands = snapshot.noiseFloorBands
         liveScoresBySlotId = snapshot.scoresBySlotId
+        liveNegativeScore = snapshot.bestNegativeScore
         hudState = snapshot.transition.state
 
         // Track 3-second rolling peak score per slot for easy live tuning
@@ -781,6 +896,8 @@ final class AcousticHudStore {
         }
 
         if let triggered = snapshot.transition.triggeredEvent {
+            negativeFeedbackTask?.cancel()
+            isShowingNegativeFeedback = false
             detectionLogs.insert(triggered, at: 0)
             if detectionLogs.count > 30 {
                 detectionLogs.removeLast()
@@ -788,11 +905,16 @@ final class AcousticHudStore {
             let pct = Int(round(triggered.confidence * 100))
             statusMessage = "検知: \(triggered.label) (\(pct)%)"
             sabera.appendLog("MATCH: \(triggered.label) \(pct)%")
-            hudRenderer.renderDetected(event: triggered)
+            hudRenderer.renderDetected(
+                event: triggered,
+                showNegativeHint: config.enableNegativeSuppression
+            )
         } else if snapshot.transition.stateChanged && !snapshot.transition.state.isDetected {
             statusMessage = "監視中 (\(selectedInputSource.rawValue))"
-            renderIdleNow(forceFull: true)
-        } else if !hudState.isDetected && recordingSlotId == nil && !isCalibratingNoise {
+            if !isShowingNegativeFeedback {
+                renderIdleNow(forceFull: true)
+            }
+        } else if !hudState.isDetected && recordingSlotId == nil && !isCalibratingNoise && !isShowingNegativeFeedback {
             renderIdleNow(forceFull: false)
         }
     }
@@ -863,8 +985,8 @@ final class AcousticHudStore {
         }
     }
 
-    /// Re-normalizes all enrolled slots from their stored raw frames so toggling or re-calibrating
-    /// the Stage 1 noise profile never requires the user to re-record sounds.
+    /// Re-normalizes all enrolled positive & negative slots from their stored raw frames so toggling
+    /// or re-calibrating the Stage 1 noise profile never requires the user to re-record sounds.
     private func rebuildAllSlotTemplates() {
         let activeProfile = config.enableNoiseProfile ? noiseProfile : nil
         let strength = config.noiseSuppressionStrength
@@ -876,17 +998,25 @@ final class AcousticHudStore {
                 strength: strength
             )
         }
-        let snapshot = slots
+        for idx in negativeSlots.indices {
+            guard !negativeSlots[idx].rawTemplateFrames.isEmpty else { continue }
+            negativeSlots[idx].templateFrames = Self.buildNormalizedTemplate(
+                rawFrames: negativeSlots[idx].rawTemplateFrames,
+                noiseProfile: activeProfile,
+                strength: strength
+            )
+        }
+        let combined = slots + negativeSlots
         dspStateLock.withLock { state in
-            state.slots = snapshot
+            state.slots = combined
             state.normalizationGeneration &+= 1
         }
     }
 
     private func syncSlotsToDsp() {
-        let snapshot = slots
+        let combined = slots + negativeSlots
         dspStateLock.withLock { state in
-            state.slots = snapshot
+            state.slots = combined
         }
     }
 

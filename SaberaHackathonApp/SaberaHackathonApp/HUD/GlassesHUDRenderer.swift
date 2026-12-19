@@ -98,8 +98,8 @@ final class GlassesHUDRenderer {
     /// - Double-line border emphasis (top & bottom)
     /// - Geometric icon (72x72 bitmap or ASCII glyph)
     /// - Short label + MATCH gauge & %
-    /// - Bottom `[TAP] OK` hint
-    func renderDetected(event: DetectionEvent) {
+    /// - Bottom footer (`[TAP]OK [2xTAP]誤検知` when Stage 2 negative learning is enabled, else `[TAP] OK`)
+    func renderDetected(event: DetectionEvent, showNegativeHint: Bool = true) {
         pendingIconTask?.cancel()
         isCurrentlyInIdleMode = false
         lastIdleHeaderText = ""
@@ -112,16 +112,19 @@ final class GlassesHUDRenderer {
         let titleLine = enableIconBitmap
             ? "[!] \(safeLabel)"
             : "\(event.iconKind.asciiGlyph) \(safeLabel)"
+        let footerLine = showNegativeHint
+            ? "[TAP]OK [2xTAP]誤検知"
+            : "========  [TAP] OK  ========"
 
         let textX: Int32 = enableIconBitmap ? 116 : 28
         let textWidth: Int32 = enableIconBitmap ? 440 : 520
 
-        // Total TLV stays ~165 bytes (< 190-byte single-packet limit)
+        // Total TLV stays <= 165 bytes (< 190-byte single-packet limit)
         sabera.showCanvas([
             VirtualCanvasItem(id: 0, x: 16, y: 12, width: 544, height: 38, text: "================================"),
             VirtualCanvasItem(id: 1, x: textX, y: 84, width: textWidth, height: 68, text: titleLine),
             VirtualCanvasItem(id: 2, x: textX, y: 172, width: textWidth, height: 56, text: "MATCH \(gauge) \(percent)%"),
-            VirtualCanvasItem(id: 3, x: 16, y: 296, width: 544, height: 46, text: "========  [TAP] OK  ========")
+            VirtualCanvasItem(id: 3, x: 16, y: 296, width: 544, height: 46, text: footerLine)
         ], silent: true)
 
         if enableIconBitmap {
@@ -168,6 +171,16 @@ final class GlassesHUDRenderer {
         sabera.showCanvas([
             VirtualCanvasItem(id: 0, x: 16, y: 24, width: 544, height: 48, text: "[CAL] NOISE FLOOR"),
             VirtualCanvasItem(id: 1, x: 16, y: 140, width: 544, height: 64, text: "MEASURING \(gauge)")
+        ], silent: true)
+    }
+
+    /// Draws a brief confirmation on the glasses HUD when a false alarm is learned as negative (Stage 2).
+    func renderNegativeLearned(totalNegativeCount: Int) {
+        pendingIconTask?.cancel()
+        isCurrentlyInIdleMode = false
+        sabera.showCanvas([
+            VirtualCanvasItem(id: 0, x: 16, y: 92, width: 544, height: 52, text: "[OK] 誤検知を学習しました"),
+            VirtualCanvasItem(id: 1, x: 16, y: 176, width: 544, height: 48, text: "IGNORED PATTERNS: \(totalNegativeCount)")
         ], silent: true)
     }
 

@@ -19,6 +19,7 @@ struct ContentView: View {
                     hudPreviewCard
                     audioControlCard
                     stage1NoiseCard
+                    stage2MatcherCard
                     soundSlotsCard
                     simulatorPlaygroundCard
                     thresholdCard
@@ -122,6 +123,15 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
+
+                    if store.config.enableNegativeSuppression {
+                        Button("誤検知") {
+                            store.registerLastDetectionAsNegative()
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .controlSize(.mini)
+                    }
                 }
             }
 
@@ -352,6 +362,82 @@ struct ContentView: View {
         return store.isOnsetGateOpen ? .green : .secondary
     }
 
+    // MARK: - 4.5. Stage 2 DTW & Double-Tap Negative Learning
+
+    private var stage2MatcherCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("精度強化 & 誤検知学習 (Stage 2)")
+                    .font(.headline)
+                Spacer()
+                Text(store.config.useDtwMatcher ? "DTW" : "Cosine")
+                    .font(.caption2.monospaced().bold())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background((store.config.useDtwMatcher ? Color.purple : Color.secondary).opacity(0.2), in: Capsule())
+                    .foregroundStyle(store.config.useDtwMatcher ? .purple : .secondary)
+            }
+
+            HStack(spacing: 12) {
+                Toggle("DTW照合 (速さ吸収)", isOn: Binding(
+                    get: { store.config.useDtwMatcher },
+                    set: { store.config.useDtwMatcher = $0 }
+                ))
+                .font(.caption)
+
+                Toggle("負例抑制", isOn: Binding(
+                    get: { store.config.enableNegativeSuppression },
+                    set: { store.config.enableNegativeSuppression = $0 }
+                ))
+                .font(.caption)
+            }
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("学習済み負例: \(store.negativeSlots.count)件")
+                        .font(.caption.monospaced().bold())
+                    if !store.negativeSlots.isEmpty {
+                        Text(String(format: "負例スコア: %.0f%% (マージン +%.0f%%)", store.liveNegativeScore * 100, store.config.negativeMargin * 100))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("誤検知が出たらテンプルをダブルタップで学習")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    store.registerLastDetectionAsNegative()
+                } label: {
+                    Label("直前の検知を誤検知として学習 (2xTAP)", systemImage: "hand.raised.slash")
+                        .font(.caption.bold())
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .controlSize(.small)
+                .disabled(!store.config.enableNegativeSuppression)
+
+                if !store.negativeSlots.isEmpty {
+                    Button(role: .destructive) {
+                        store.clearNegativeSlots()
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+
     // MARK: - 5. Registered Sound Slots (Max 2 Slots)
 
     private var soundSlotsCard: some View {
@@ -550,7 +636,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text("一致しきい値 (Cosine Similarity)")
+                    Text(store.config.useDtwMatcher ? "一致しきい値 (DTW Similarity)" : "一致しきい値 (Cosine Similarity)")
                         .font(.subheadline.bold())
                     Spacer()
                     Text(String(format: "%.0f%%", store.config.similarityThreshold * 100))
@@ -566,7 +652,7 @@ struct ContentView: View {
                 )
             }
 
-            DisclosureGroup("詳細パラメータ (Stage 0 / Stage 1)", isExpanded: $showAdvancedTuning) {
+            DisclosureGroup("詳細パラメータ (Stage 0 / 1 / 2)", isExpanded: $showAdvancedTuning) {
                 VStack(alignment: .leading, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
@@ -665,6 +751,28 @@ struct ContentView: View {
                             step: 0.002
                         )
                     }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("負例マージン (Stage 2)").font(.caption)
+                            Spacer()
+                            Text(String(format: "+%.0f%%", store.config.negativeMargin * 100)).font(.caption.monospaced())
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(store.config.negativeMargin) },
+                                set: { store.config.negativeMargin = Float($0) }
+                            ),
+                            in: 0.0...0.20,
+                            step: 0.01
+                        )
+                    }
+
+                    Toggle("会場ノイズ床の自動追従 (NoiseFloorTracker)", isOn: Binding(
+                        get: { store.config.autoNoiseFloor },
+                        set: { store.config.autoNoiseFloor = $0 }
+                    ))
+                    .font(.caption)
 
                     Toggle("HUD右上に SNR 表示 (Stage 1)", isOn: Binding(
                         get: { store.config.showHudSnr },

@@ -349,6 +349,102 @@ do {
     expect(duringEvent.isEmpty, "A 1 s sound event does not trigger a noise-floor update")
 }
 
+// MARK: - 6. Stage 2 DTWWindowMatcher (Speed Warp & Negative Scoring)
+
+print("=== 6. Stage 2 DTWWindowMatcher Properties ===")
+do {
+    let extractor = FeatureExtractor(sampleRate: 16_000, fftSize: 512, hopSize: 256, bandCount: 24)
+    let dtw = DTWWindowMatcher()
+    let cosine = CosineWindowMatcher()
+
+    /// Two-note descending chime ("Pin-Pon") whose duration can be varied to test tempo warping.
+    func makeTwoNoteChime(firstSec: Double, secondSec: Double) -> [Float] {
+        let part1 = makeTonalBurst(sampleCount: Int(16_000 * firstSec), freqA: 659.25, freqB: 1318.5, amplitude: 0.4)
+        let part2 = makeTonalBurst(sampleCount: Int(16_000 * secondSec), freqA: 523.25, freqB: 1046.5, amplitude: 0.4)
+        return part1 + part2
+    }
+
+    let baseFrames = extractor.extractFrames(from: makeTwoNoteChime(firstSec: 0.28, secondSec: 0.28))
+    let slowerFrames = extractor.extractFrames(from: makeTwoNoteChime(firstSec: 0.34, secondSec: 0.34))
+    let differentFrames = extractor.extractFrames(from: makeTonalBurst(sampleCount: Int(16_000 * 0.56), freqA: 2600, freqB: 3900, amplitude: 0.4))
+
+    let slotChime = SoundSlot(label: "DOORBELL", iconKind: .doubleFrame, templateFrames: baseFrames)
+    let negSlot = SoundSlot(label: "NEG", iconKind: .triangle, templateFrames: differentFrames, isNegative: true)
+
+    // 6a: Same-speed self-match is high
+    let selfRes = dtw.match(recentFrames: baseFrames, slots: [slotChime])
+    expect((selfRes?.bestScore ?? 0) > 0.90, String(format: "DTW self-match > 0.90 (got %.3f)", selfRes?.bestScore ?? 0))
+
+    // 6b: Tempo-stretched (+21% slower) chime still matches strongly under DTW and beats rigid cosine
+    let dtwSlow = dtw.match(recentFrames: slowerFrames, slots: [slotChime])?.bestScore ?? 0
+    let cosSlow = cosine.match(recentFrames: slowerFrames, slots: [slotChime])?.bestScore ?? 0
+    expect(dtwSlow > 0.85, String(format: "DTW absorbs slower chime tempo > 0.85 (got %.3f)", dtwSlow))
+    expect(dtwSlow >= cosSlow, String(format: "DTW handles tempo warp >= Cosine (DTW %.3f vs Cos %.3f)", dtwSlow, cosSlow))
+
+    // 6c: Different sound stays low on positive slot and scores high on negative slot
+    let negRes = dtw.match(recentFrames: differentFrames, slots: [slotChime, negSlot])
+    expect((negRes?.bestScore ?? 1) < 0.45, String(format: "DTW rejects unrelated sound < 0.45 (got %.3f)", negRes?.bestScore ?? 1))
+    expect((negRes?.bestNegativeScore ?? 0) > 0.90, String(format: "DTW reports high bestNegativeScore for learned negative (got %.3f)", negRes?.bestNegativeScore ?? 0))
+}
+
+// MARK: - 7. Stage 2 Negative Margin & Post-Tap Double-Tap Grace Window
+
+print("=== 7. Stage 2 Negative Suppression & Double-Tap Grace ===")
+do {
+    var cfg = AcousticConfig()
+    cfg.similarityThreshold = 0.74
+    cfg.minSignalRms = 0.01
+    cfg.consecutiveHits = 2
+    cfg.cooldownSeconds = 3.0
+    cfg.alertDisplaySeconds = 3.0
+    cfg.enableNegativeSuppression = true
+    cfg.negativeMargin = 0.08
+    cfg.negativeLearningGraceSeconds = 2.0
+
+    let sm = DetectionStateMachine(config: cfg)
+    let slot = SoundSlot(label: "DOORBELL", iconKind: .doubleFrame, templateFrames: [[1, 0]])
+    let t0 = Date(timeIntervalSince1970: 9_000)
+
+    // 7a: Positive 0.82 vs Negative 0.80 (margin 0.02 < 0.08) -> suppressed
+    let suppressedMatch = MatchResult(
+        bestSlot: slot,
+        bestScore: 0.82,
+        scoresBySlotId: [slot.id: 0.82],
+        bestNegativeScore: 0.80
+    )
+    _ = sm.evaluate(matchResult: suppressedMatch, inputRms: 0.05, now: t0)
+    let rSuppressed = sm.evaluate(matchResult: suppressedMatch, inputRms: 0.05, now: t0.addingTimeInterval(0.05))
+    expect(rSuppressed.triggeredEvent == nil && sm.state == .idle, "Negative margin suppresses false alarm (pos 0.82 vs neg 0.80)")
+
+    // 7b: Positive 0.90 vs Negative 0.30 (margin 0.60 >= 0.08) -> fires normally
+    let cleanMatch = MatchResult(
+        bestSlot: slot,
+        bestScore: 0.90,
+        scoresBySlotId: [slot.id: 0.90],
+        bestNegativeScore: 0.30
+    )
+    _ = sm.evaluate(matchResult: cleanMatch, inputRms: 0.05, now: t0.addingTimeInterval(0.20))
+    let rClean = sm.evaluate(matchResult: cleanMatch, inputRms: 0.05, now: t0.addingTimeInterval(0.25))
+    expect(rClean.state.isDetected && rClean.triggeredEvent?.slotId == slot.id, "Clear positive beats negative margin and triggers")
+
+    // 7c: Single-tap dismisses alert, then follow-up double-tap within 2.0 s still consumes candidate
+    let tDismiss = t0.addingTimeInterval(0.50)
+    let dismissed = sm.dismissAlert(now: tDismiss)
+    expect(dismissed.state == .idle, "Single-tap dismiss clears HUD to idle")
+    expect(sm.canRegisterNegative(now: tDismiss.addingTimeInterval(1.2)), "Negative learning remains available within 2.0 s after single-tap")
+
+    let consumed = sm.consumeNegativeCandidate(now: tDismiss.addingTimeInterval(1.2))
+    expect(consumed.event?.slotId == slot.id, "Follow-up double-tap within 2.0 s consumes last detection for negative learning")
+    expect(!sm.canRegisterNegative(now: tDismiss.addingTimeInterval(1.3)), "Consumed candidate cannot be double-registered")
+
+    // 7d: After grace window (> 2.0 s), double-tap does NOT register stale detection
+    let tNext = t0.addingTimeInterval(5.0)
+    _ = sm.evaluate(matchResult: cleanMatch, inputRms: 0.05, now: tNext)
+    _ = sm.evaluate(matchResult: cleanMatch, inputRms: 0.05, now: tNext.addingTimeInterval(0.05))
+    _ = sm.dismissAlert(now: tNext.addingTimeInterval(0.20))
+    expect(!sm.canRegisterNegative(now: tNext.addingTimeInterval(2.50)), "Negative candidate expires after 2.0 s grace window")
+}
+
 print("\nAcousticCore Tests Summary: \(passedCount) passed, \(failedCount) failed")
 if failedCount > 0 {
     exit(1)

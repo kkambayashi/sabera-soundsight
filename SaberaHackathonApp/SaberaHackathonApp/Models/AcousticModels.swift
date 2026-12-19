@@ -136,4 +136,15 @@ struct AcousticConfig: Equatable, Codable, Sendable {
     var onsetHoldSeconds: TimeInterval = 1.6
     /// Displays `SNR +XXdB` on the top-right of the glasses Idle HUD.
     var showHudSnr: Bool = true
+
+    // MARK: - Stage 2 (DTW & Double-Tap Negative Learning — toggleable back to Stage 0/1)
+
+    /// Uses Sakoe-Chiba banded DTW instead of fixed-rate sliding cosine matching.
+    var useDtwMatcher: Bool = true
+    /// Suppresses positive matches when a learned negative example scores within `negativeMargin`.
+    var enableNegativeSuppression: Bool = true
+    /// Positive score must beat `bestNegativeScore + negativeMargin` to fire.
+    var negativeMargin: Float = 0.08
+    /// Grace period after single-tap dismissal during which a follow-up double-tap still learns the false alarm.
+    var negativeLearningGraceSeconds: TimeInterval = 2.0
 }
