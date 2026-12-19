@@ -38,7 +38,7 @@ struct ContentView: View {
                 }
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.84), value: store.hudState)
-            .navigationTitle("Sound HUD")
+            .navigationTitle("SoundSight")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {

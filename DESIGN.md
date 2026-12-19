@@ -1,4 +1,6 @@
-# Sound Fingerprint HUD 設計書（SABERA 1 DAY HACKATHON）
+# SoundSight 設計書（SABERA 1 DAY HACKATHON）
+
+> アプリ名: **SoundSight**（音を、目で見る）。旧称 Sound Fingerprint HUD。リポジトリは kkambayashi/sabera-soundsight。
 
 > **一言コンセプト**: 目線を逸らさずに「いま何の音がしたか」が分かる。玄関チャイムやタイマーの音を SABERA のマイクで聞き取り、右目の HUD にそっと知らせる。
 >
