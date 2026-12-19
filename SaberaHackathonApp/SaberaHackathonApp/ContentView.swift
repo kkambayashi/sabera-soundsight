@@ -4,6 +4,7 @@ struct ContentView: View {
     let sabera: SaberaService
     @Bindable var store: AcousticHudStore
     @State private var showSettingsSheet = false
+    @State private var showHowToUseSheet = false
     @State private var showElementBounds = false
     @State private var testPlaybackUsesSpeaker = true
 
@@ -16,6 +17,9 @@ struct ContentView: View {
         NavigationStack {
             ZStack(alignment: .top) {
                 List {
+                    if store.registeredSlotCount == 0 {
+                        quickStartBannerSection
+                    }
                     connectionAndMonitorSection
                     glassesPreviewSection
                     registeredSoundsSection
@@ -37,6 +41,15 @@ struct ContentView: View {
             .navigationTitle("Sound HUD")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showHowToUseSheet = true
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                    }
+                    .accessibilityLabel("使い方")
+                }
+
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showSettingsSheet = true
@@ -53,6 +66,9 @@ struct ContentView: View {
                     }
                     .accessibilityLabel("設定")
                 }
+            }
+            .sheet(isPresented: $showHowToUseSheet) {
+                HowToUseSheetView()
             }
             .sheet(isPresented: $showSettingsSheet) {
                 SettingsSheetView(
@@ -139,6 +155,43 @@ struct ContentView: View {
                 .stroke(Color.green.opacity(0.65), lineWidth: 1.5)
         )
         .shadow(color: Color.black.opacity(0.22), radius: 14, y: 6)
+    }
+
+    // MARK: - Section 0: First-Time Quick Start Hint (auto-hides once a sound is registered)
+
+    private var quickStartBannerSection: some View {
+        Section {
+            Button {
+                showHowToUseSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.blue.opacity(0.15))
+                            .frame(width: 36, height: 36)
+                        Image(systemName: "sparkles")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.blue)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("はじめての方へ（3ステップで開始）")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("① 接続＆監視オン → ② 音を2秒録音 → ③ グラスに通知")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     // MARK: - Section 1: Connection & Sound Monitoring
@@ -784,8 +837,26 @@ private struct SettingsSheetView: View {
                     Text("グラスの表示")
                 }
 
-                // 4. Developer / Venue Diagnostics (tucked neatly into a sub-screen)
+                // 4. Help & Developer Diagnostics
                 Section {
+                    NavigationLink {
+                        HowToUseListContent()
+                            .navigationTitle("使い方ガイド")
+                            .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("使い方ガイド")
+                                Text("音の登録方法・テンプル操作・うまく反応しないとき")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "questionmark.circle")
+                                .foregroundStyle(.blue)
+                        }
+                    }
+
                     NavigationLink {
                         DeveloperDiagnosticsView(
                             sabera: sabera,
@@ -818,6 +889,146 @@ private struct SettingsSheetView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - How-to-Use Guide Sheet & Shared Content
+
+private struct HowToUseSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            HowToUseListContent()
+                .navigationTitle("使い方ガイド")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("閉じる") {
+                            dismiss()
+                        }
+                        .bold()
+                    }
+                }
+        }
+    }
+}
+
+private struct HowToUseListContent: View {
+    var body: some View {
+        List {
+            Section {
+                guideRow(
+                    stepBadge: "1",
+                    color: .blue,
+                    title: "グラスを接続して「音の監視」をオン",
+                    detail: "SABERA と接続すると自動でグラスのマイクに切り替わります。グラスがないときも iPhone マイクや仮想プレビューで試せます。"
+                )
+                guideRow(
+                    stepBadge: "2",
+                    color: .red,
+                    title: "知らせてほしい音を 2 秒録音",
+                    detail: "「通知する音」で赤い録音ボタンを押し、インターホンやスマホ通知音、タイマーなどを鳴らします。名前やアイコンも自由に変えられます。"
+                )
+                guideRow(
+                    stepBadge: "3",
+                    color: .green,
+                    title: "音が鳴ると視界にスマホ通知風で表示",
+                    detail: "登録した音が鳴ると、グラスの右目にアイコンと通知名がポップアップします。イヤホンを着けたままでも気づけます。"
+                )
+            } header: {
+                Text("3ステップでかんたん開始")
+            }
+
+            Section {
+                iconRow(
+                    symbol: "hand.tap",
+                    color: .green,
+                    title: "1回タップ：通知を確認して閉じる",
+                    detail: "グラスのつる（テンプル）を軽く1回タップすると、表示中の通知をすぐ消せます。"
+                )
+                iconRow(
+                    symbol: "hand.raised.slash",
+                    color: .orange,
+                    title: "2回タップ：誤検知をその場で学習",
+                    detail: "関係ない音で間違って通知が出たら、2回タップ（消去後2秒以内もOK）。その音を除外パターンとして覚え、次から出にくくなります。"
+                )
+            } header: {
+                Text("グラスのテンプル操作")
+            }
+
+            Section {
+                iconRow(
+                    symbol: "waveform.path.ecg",
+                    color: .blue,
+                    title: "にぎやかな場所では「周囲のノイズを計測」",
+                    detail: "エアコン音や話し声がある場所では、静かに2秒計測しておくと誤通知が減って反応が安定します。"
+                )
+                iconRow(
+                    symbol: "slider.horizontal.3",
+                    color: .purple,
+                    title: "反応のしやすさは「設定」から3段階で調整",
+                    detail: "静かな部屋なら「拾いやすくする」、雑音が多い場所では「誤検知をおさえる」を選ぶと快適です。"
+                )
+                iconRow(
+                    symbol: "lock.shield",
+                    color: .teal,
+                    title: "音声は外部に送信されません",
+                    detail: "録音や音の判定はすべて iPhone の中だけで完結（完全オンデバイス・オフライン対応）なのでプライバシーも安心です。"
+                )
+            } header: {
+                Text("うまく使うコツ・安心設計")
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    private func guideRow(stepBadge: String, color: Color, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(color.opacity(0.16))
+                    .frame(width: 30, height: 30)
+                Text(stepBadge)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(color)
+            }
+            .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func iconRow(symbol: String, color: Color, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(color.opacity(0.16))
+                    .frame(width: 30, height: 30)
+                Image(systemName: symbol)
+                    .font(.caption.bold())
+                    .foregroundStyle(color)
+            }
+            .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }
 
