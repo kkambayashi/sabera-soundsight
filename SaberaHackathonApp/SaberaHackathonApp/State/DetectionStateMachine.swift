@@ -53,14 +53,14 @@ final class DetectionStateMachine: @unchecked Sendable {
     func evaluate(
         matchResult: MatchResult?,
         inputRms: Float,
-        isMotionSuppressed: Bool = false,
+        isWearerMoving: Bool = false,
         now: Date = Date()
     ) -> DetectionStateTransition {
         lock.withLock {
             evaluateLocked(
                 matchResult: matchResult,
                 inputRms: inputRms,
-                isMotionSuppressed: isMotionSuppressed,
+                isWearerMoving: isWearerMoving,
                 now: now
             )
         }
@@ -165,7 +165,7 @@ final class DetectionStateMachine: @unchecked Sendable {
     private func evaluateLocked(
         matchResult: MatchResult?,
         inputRms: Float,
-        isMotionSuppressed: Bool,
+        isWearerMoving: Bool,
         now: Date
     ) -> DetectionStateTransition {
         let previousState = _state
@@ -173,20 +173,15 @@ final class DetectionStateMachine: @unchecked Sendable {
         // 1. Auto-dismiss expired detected alert
         expireAlertIfNeeded(now: now)
 
-        // 1.5. Stage 2 IMU motion suppression: suppress triggers and reset hit streak while moving
-        if isMotionSuppressed {
-            resetStreak()
-            return DetectionStateTransition(
-                state: _state,
-                stateChanged: _state != previousState,
-                triggeredEvent: nil
-            )
-        }
-
-        // 2. Check signal presence & similarity threshold
+        // 2. Check signal presence & similarity threshold.
+        // Stage 2 IMU: while the wearer is moving, demand a clearer match instead of blocking detection,
+        // so a real chime is still announced while walking (missing it is worse than a false alarm).
+        let requiredScore = isWearerMoving
+            ? min(0.99, _config.similarityThreshold + max(0, _config.motionThresholdBoost))
+            : _config.similarityThreshold
         guard let matchResult,
               inputRms >= _config.minSignalRms,
-              matchResult.bestScore >= _config.similarityThreshold else {
+              matchResult.bestScore >= requiredScore else {
             resetStreak()
             return DetectionStateTransition(
                 state: _state,

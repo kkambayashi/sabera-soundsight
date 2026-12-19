@@ -33,9 +33,10 @@ struct MotionSample: Equatable, Sendable {
 
 /// Stage 2 IMU-based motion suppression gate.
 ///
-/// Suppresses acoustic triggers while the wearer is moving vigorously (head turns, walking, rustle)
-/// and holds suppression briefly after motion settles using the sensor's `timestampMs`.
-/// Fails open (does NOT suppress) whenever `enableMotionSuppression` is false or IMU samples
+/// Detects when the wearer is moving vigorously (head turns, walking, rustle) and keeps that state
+/// briefly after motion settles using the sensor's `timestampMs`. While moving, detection requires a
+/// clearer match (`motionThresholdBoost`) rather than being blocked, so a real chime is not missed while walking.
+/// Fails open (reports "not moving") whenever `enableMotionSuppression` is false or IMU samples
 /// stop arriving past `motionStaleTimeoutSeconds` (e.g., BLE congestion), so real alerts are never missed.
 ///
 /// Note: Value type intended to be stored inside a lock-protected shared state (such as `DspSharedState`).
@@ -69,8 +70,9 @@ struct MotionGate: Sendable {
         lastSampleReceivedAt = receivedAt
     }
 
-    /// Returns true if detections should currently be suppressed due to recent wearer motion.
-    func isSuppressed(config: AcousticConfig, now: Date = Date()) -> Bool {
+    /// Returns true while the wearer is moving (or within the hold window after motion).
+    /// Detection then requires `similarityThreshold + motionThresholdBoost` instead of being blocked.
+    func isWearerMoving(config: AcousticConfig, now: Date = Date()) -> Bool {
         guard config.enableMotionSuppression else {
             return false
         }

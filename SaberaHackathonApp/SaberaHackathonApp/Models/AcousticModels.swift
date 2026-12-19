@@ -6,6 +6,8 @@ enum SoundIconKind: String, CaseIterable, Identifiable, Codable, Sendable {
     case notification
     case timer
     case voiceCall
+    /// Any other enrolled sound (claps, test noise, ...).
+    case generic
 
     // Backwards-compatible aliases used by earlier stages and unit tests.
     static let doubleFrame: SoundIconKind = .doorbell
@@ -20,6 +22,7 @@ enum SoundIconKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .notification: return "スマホ通知"
         case .timer: return "タイマー"
         case .voiceCall: return "呼びかけ"
+        case .generic: return "その他の音"
         }
     }
 
@@ -29,6 +32,7 @@ enum SoundIconKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .notification: return "iphone.radiowaves.left.and.right"
         case .timer: return "timer"
         case .voiceCall: return "person.wave.2.fill"
+        case .generic: return "waveform"
         }
     }
 
@@ -39,6 +43,7 @@ enum SoundIconKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .notification: return "通知・着信音を検知"
         case .timer: return "アラーム音を検知"
         case .voiceCall: return "呼びかけの声を検知"
+        case .generic: return "登録した音を検知"
         }
     }
 
@@ -48,6 +53,7 @@ enum SoundIconKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .notification: return "[MSG]"
         case .timer: return "[TIME]"
         case .voiceCall: return "[CALL]"
+        case .generic: return "[SND]"
         }
     }
 }
@@ -176,9 +182,14 @@ struct AcousticConfig: Equatable, Codable, Sendable {
 
     // MARK: - Stage 2 (IMU Motion Suppression — off by default until BLE bandwidth is verified on device)
 
-    /// Suppresses sound detections while the wearer is turning their head or walking (clothes rustle / footsteps / wind).
+    /// While the wearer is turning their head or walking (clothes rustle / footsteps / wind), require a clearer
+    /// match (`motionThresholdBoost`). Detection is not blocked: walking steps can keep the wearer "moving"
+    /// continuously, and a deaf user walking to the door must still see the doorbell.
     /// Off by default so IMU streaming does not compete with BLE mic bandwidth unless explicitly enabled.
     var enableMotionSuppression: Bool = false
+    /// Added to `similarityThreshold` while the wearer is moving (0.74 -> 0.82 by default).
+    /// Real chimes score about 0.90-1.00; background-music false alarms about 0.74-0.80.
+    var motionThresholdBoost: Float = 0.08
     /// Angular velocity magnitude threshold (deg/s) above which the wearer is considered moving.
     var motionGyroThresholdDps: Float = 90.0
     /// Acceleration magnitude deviation from 1G (1000 mG) above which impact/walking motion is detected.

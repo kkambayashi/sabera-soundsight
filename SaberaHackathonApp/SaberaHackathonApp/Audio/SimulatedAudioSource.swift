@@ -24,7 +24,7 @@ enum SimulatedSoundPreset: String, CaseIterable, Identifiable, Sendable {
         case .timerChime: return .doorbell
         case .electronicBeep: return .notification
         case .doorAlarm: return .timer
-        case .broadbandNoise: return .voiceCall
+        case .broadbandNoise: return .generic
         }
     }
 }

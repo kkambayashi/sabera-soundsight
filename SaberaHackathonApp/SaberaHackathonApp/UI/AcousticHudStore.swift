@@ -55,7 +55,7 @@ final class AcousticHudStore {
     private(set) var inputRms: Float = 0
     private(set) var currentSnrDb: Float = 0
     private(set) var isOnsetGateOpen: Bool = false
-    /// True while Stage 2 IMU motion suppression is actively holding off detections.
+    /// True while the wearer is moving (Stage 2 IMU); detection then needs `similarityThreshold + motionThresholdBoost`.
     private(set) var isMotionSuppressed: Bool = false
     /// Audio chunks received per second from the active input source (SABERA mic normal rate: ~50 chunks/s).
     private(set) var micChunksPerSecond: Int = 0
@@ -268,7 +268,7 @@ final class AcousticHudStore {
             let now = Date()
             let suppressed = self.dspStateLock.withLock { state -> Bool in
                 state.motionGate.observe(sample: motionSample, config: state.config, receivedAt: now)
-                return state.motionGate.isSuppressed(config: state.config, now: now)
+                return state.motionGate.isWearerMoving(config: state.config, now: now)
             }
             if self.isMotionSuppressed != suppressed {
                 self.isMotionSuppressed = suppressed
@@ -930,13 +930,13 @@ final class AcousticHudStore {
                 let windowPeakRms = recentRms.suffix(windowSpan).max() ?? frameRms
 
                 let isMotionSuppressed = sharedLock.withLock { state in
-                    state.motionGate.isSuppressed(config: currentCfg, now: now)
+                    state.motionGate.isWearerMoving(config: currentCfg, now: now)
                 }
 
                 let transition = stateMachine.evaluate(
                     matchResult: matchResult,
                     inputRms: windowPeakRms,
-                    isMotionSuppressed: isMotionSuppressed,
+                    isWearerMoving: isMotionSuppressed,
                     now: now
                 )
 
@@ -1007,7 +1007,7 @@ final class AcousticHudStore {
                 let nowAbsolute = CFAbsoluteTimeGetCurrent()
                 let (suppressed, chunksPerSec) = self.dspStateLock.withLock { state in
                     (
-                        state.motionGate.isSuppressed(config: state.config, now: now),
+                        state.motionGate.isWearerMoving(config: state.config, now: now),
                         state.micChunksInLastSecond(nowSeconds: nowAbsolute)
                     )
                 }

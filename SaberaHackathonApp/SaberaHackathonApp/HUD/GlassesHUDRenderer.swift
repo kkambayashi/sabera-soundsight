@@ -183,7 +183,7 @@ final class GlassesHUDRenderer {
         pendingIconTask?.cancel()
         isCurrentlyInIdleMode = false
         sabera.showCanvas([
-            VirtualCanvasItem(id: 0, x: 24, y: 92, width: 528, height: 52, text: "✓ 誤検知を学習しました"),
+            VirtualCanvasItem(id: 0, x: 24, y: 92, width: 528, height: 52, text: "○ 誤検知を学習しました"),
             VirtualCanvasItem(id: 1, x: 24, y: 170, width: 528, height: 48, text: "除外パターン: \(totalNegativeCount)件")
         ], silent: true)
     }
@@ -455,6 +455,22 @@ final class GlassesHUDRenderer {
             // Two bold sound wave arcs radiating to the right
             strokeArc(cx: s * 0.44, cy: s * 0.41, radius: s * 0.17, thickness: 3.0, startAngleDeg: -42, endAngleDeg: 42)
             strokeArc(cx: s * 0.44, cy: s * 0.41, radius: s * 0.29, thickness: 3.0, startAngleDeg: -45, endAngleDeg: 45)
+
+        case .generic:
+            // Sound waveform bars for any other enrolled sound
+            let heights: [Double] = [0.16, 0.30, 0.46, 0.30, 0.20, 0.38, 0.22]
+            let barHalfWidth = s * 0.028
+            let step = s * 0.085
+            let startX = cx - step * Double(heights.count - 1) / 2
+            for (i, h) in heights.enumerated() {
+                let bx = startX + step * Double(i)
+                fillRect(
+                    x0: Int(round(bx - barHalfWidth)),
+                    y0: Int(round(s * 0.5 - s * h / 2)),
+                    x1: Int(round(bx + barHalfWidth)),
+                    y1: Int(round(s * 0.5 + s * h / 2))
+                )
+            }
         }
 
         return pixels
