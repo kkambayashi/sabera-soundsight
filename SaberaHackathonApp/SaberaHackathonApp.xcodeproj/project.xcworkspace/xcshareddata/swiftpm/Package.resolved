@@ -1,0 +1,15 @@
+{
+  "originHash" : "15e9eb633947366f4da0fa668ab7c03604802491dc20c5bf750b130cf8bbeba7",
+  "pins" : [
+    {
+      "identity" : "sabera-sdk",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jig-SABERA/sabera-sdk",
+      "state" : {
+        "revision" : "2bc39ae0788010243a09e9e5c56ae298ca0d1f8c",
+        "version" : "1.2.1"
+      }
+    }
+  ],
+  "version" : 3
+}

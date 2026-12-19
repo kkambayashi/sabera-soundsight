@@ -5,3 +5,5 @@ vendor/
 *.xcuserdata
 xcuserdata/
 DerivedData/
+
+demo-assets/

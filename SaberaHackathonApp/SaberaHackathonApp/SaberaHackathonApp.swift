@@ -6,6 +6,8 @@ import SaberaIOSBridge
 @main
 struct SaberaHackathonApp: App {
     @Environment(\.scenePhase) private var scenePhase
+    @State private var sabera: SaberaService
+    @State private var store: AcousticHudStore
 
     init() {
         #if DEBUG
@@ -19,11 +21,16 @@ struct SaberaHackathonApp: App {
 
         GlassesSDK.shared.setDevicePersistence(persistence: UserDefaultsDevicePersistence())
         SaberaIOS.initialize(productImage: UIImage(systemName: "eyeglasses")!)
+
+        let service = SaberaService()
+        service.autoStartImuOnConnect = false
+        _sabera = State(initialValue: service)
+        _store = State(initialValue: AcousticHudStore(sabera: service))
     }
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(sabera: sabera, store: store)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
