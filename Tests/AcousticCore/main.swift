@@ -294,6 +294,61 @@ do {
     expect(retriggeredA.state.isDetected && retriggeredA.triggeredEvent?.slotId == slotA.id, "Same slot triggers again once cooldown expires")
 }
 
+// MARK: - 5. NoiseFloorTracker Properties
+
+print("=== 5. NoiseFloorTracker Properties ===")
+do {
+    let extractor = FeatureExtractor(sampleRate: 16_000, fftSize: 512, hopSize: 256, bandCount: 24)
+
+    /// Feeds `samples` hop by hop (rolling 512 window, like the DSP loop) and returns every profile the tracker emits.
+    func feed(_ tracker: inout NoiseFloorTracker, _ samples: [Float], profile: inout NoiseProfile?) -> [NoiseProfile] {
+        var rolling = [Float](repeating: 0, count: extractor.fftSize)
+        var emitted: [NoiseProfile] = []
+        var start = 0
+        while start + extractor.hopSize <= samples.count {
+            rolling.replaceSubrange(0..<(extractor.fftSize - extractor.hopSize), with: rolling[extractor.hopSize...])
+            rolling.replaceSubrange((extractor.fftSize - extractor.hopSize)..., with: samples[start..<(start + extractor.hopSize)])
+            if let updated = tracker.observe(
+                rawLogBands: extractor.extractRawLogBands(from: rolling[...]),
+                rms: FeatureExtractor.computeRms(rolling),
+                currentProfile: profile
+            ) {
+                profile = updated
+                emitted.append(updated)
+            }
+            start += extractor.hopSize
+        }
+        return emitted
+    }
+
+    // 5a: Without a profile, the tracker produces one after its ~3 s window fills.
+    var tracker = NoiseFloorTracker()
+    var profile: NoiseProfile?
+    let quiet = makeColoredRoomNoise(sampleCount: 16_000 * 4, amplitude: 0.01, seed: 0x5001)
+    let first = feed(&tracker, quiet, profile: &profile)
+    expect(first.count == 1 && profile != nil, "Tracker creates a profile once its window fills (no profile yet)")
+
+    // 5b: A steady venue does not keep re-estimating the profile.
+    let steady = feed(&tracker, makeColoredRoomNoise(sampleCount: 16_000 * 4, amplitude: 0.01, seed: 0x5002), profile: &profile)
+    expect(steady.isEmpty, "Steady venue noise keeps the existing profile")
+
+    // 5c: The venue gets much louder (stale floor) -> the profile is re-estimated with a higher floor.
+    let quietFloor = profile?.rmsFloor ?? 0
+    let loud = feed(&tracker, makeColoredRoomNoise(sampleCount: 16_000 * 4, amplitude: 0.06, seed: 0x5003), profile: &profile)
+    expect(!loud.isEmpty && (profile?.rmsFloor ?? 0) > quietFloor * 2,
+           String(format: "Louder venue re-estimates the floor (%.4f -> %.4f)", quietFloor, profile?.rmsFloor ?? 0))
+
+    // 5d: A short loud sound inside a steady venue is not learned as noise.
+    var eventTracker = NoiseFloorTracker()
+    var eventProfile: NoiseProfile?
+    _ = feed(&eventTracker, makeColoredRoomNoise(sampleCount: 16_000 * 4, amplitude: 0.01, seed: 0x5004), profile: &eventProfile)
+    var withEvent = makeColoredRoomNoise(sampleCount: 16_000 * 4, amplitude: 0.01, seed: 0x5005)
+    let burst = makeTonalBurst(sampleCount: 16_000, freqA: 660, freqB: 1320, amplitude: 0.4)
+    for i in burst.indices { withEvent[16_000 + i] += burst[i] }
+    let duringEvent = feed(&eventTracker, withEvent, profile: &eventProfile)
+    expect(duringEvent.isEmpty, "A 1 s sound event does not trigger a noise-floor update")
+}
+
 print("\nAcousticCore Tests Summary: \(passedCount) passed, \(failedCount) failed")
 if failedCount > 0 {
     exit(1)
