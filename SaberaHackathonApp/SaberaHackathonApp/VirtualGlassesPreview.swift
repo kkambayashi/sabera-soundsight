@@ -137,7 +137,7 @@ struct VirtualGlassesPreview: View {
     }
 }
 
-/// Renders a row-major 8-bit grayscale bitmap in phosphor green.
+/// Renders a row-major 8-bit grayscale bitmap in SABERA's 3-bit (8-level) phosphor green.
 private struct GrayscaleHudBitmapView: View {
     let image: VirtualCanvasImage
     let tint: Color
@@ -153,19 +153,22 @@ private struct GrayscaleHudBitmapView: View {
 
             for y in 0..<h {
                 var runStart = -1
+                var runLevel: UInt8 = 0
                 for x in 0...w {
-                    let isLit = (x < w) && (image.grayscale[y * w + x] >= 96)
-                    if isLit && runStart < 0 {
-                        runStart = x
-                    } else if !isLit && runStart >= 0 {
-                        let rect = CGRect(
-                            x: CGFloat(runStart) * cellW,
-                            y: CGFloat(y) * cellH,
-                            width: CGFloat(x - runStart) * cellW,
-                            height: cellH + 0.3
-                        )
-                        context.fill(Path(rect), with: .color(tint))
-                        runStart = -1
+                    let level: UInt8 = (x < w) ? (image.grayscale[y * w + x] >> 5) : 0
+                    if level != runLevel {
+                        if runLevel > 0 && runStart >= 0 {
+                            let rect = CGRect(
+                                x: CGFloat(runStart) * cellW,
+                                y: CGFloat(y) * cellH,
+                                width: CGFloat(x - runStart) * cellW + 0.25,
+                                height: cellH + 0.25
+                            )
+                            let opacity = Double(runLevel) / 7.0
+                            context.fill(Path(rect), with: .color(tint.opacity(opacity)))
+                        }
+                        runStart = level > 0 ? x : -1
+                        runLevel = level
                     }
                 }
             }
