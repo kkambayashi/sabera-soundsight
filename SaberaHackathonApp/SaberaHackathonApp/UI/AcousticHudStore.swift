@@ -557,6 +557,22 @@ final class AcousticHudStore {
             strength: config.noiseSuppressionStrength
         )
 
+        // Refuse negatives that are nearly an enrolled sound: learning one would also silence the real
+        // sound (an accidental double tap on a real doorbell, or a near-identical neighbour's chime).
+        let closest = slots
+            .filter { !$0.templateFrames.isEmpty }
+            .map { (slot: $0, similarity: NegativeExampleCapture.templateSimilarity(normalized, $0.templateFrames)) }
+            .max { $0.similarity < $1.similarity }
+        if let closest, closest.similarity >= config.negativeGuardSimilarity {
+            let pct = Int(round(closest.similarity * 100))
+            statusMessage = "「\(closest.slot.label)」とほぼ同じ音（\(pct)%）のため学習しませんでした。学習すると本物も検知できなくなります"
+            sabera.appendLog("Negative rejected: \(pct)% similar to \(closest.slot.label)")
+            flashNegativeFeedback(milliseconds: 1800) { renderer in
+                renderer.renderNegativeRejected(similarSlotLabel: closest.slot.label)
+            }
+            return
+        }
+
         let negSlot = SoundSlot(
             label: "NEG(\(candidate.label))",
             iconKind: .triangle,
@@ -574,11 +590,18 @@ final class AcousticHudStore {
         statusMessage = "誤検知を学習しました（負例 \(count)件）"
         sabera.appendLog("Negative learned from \(candidate.label) (\(rawFrames.count)f, total \(count))")
 
+        flashNegativeFeedback(milliseconds: 1100) { renderer in
+            renderer.renderNegativeLearned(totalNegativeCount: count)
+        }
+    }
+
+    /// Shows a short negative-learning message on the glasses, then returns to the idle HUD.
+    private func flashNegativeFeedback(milliseconds: Int, render: (GlassesHUDRenderer) -> Void) {
         negativeFeedbackTask?.cancel()
         isShowingNegativeFeedback = true
-        hudRenderer.renderNegativeLearned(totalNegativeCount: count)
+        render(hudRenderer)
         negativeFeedbackTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1100))
+            try? await Task.sleep(for: .milliseconds(milliseconds))
             guard !Task.isCancelled, let self else { return }
             self.isShowingNegativeFeedback = false
             if !self.hudState.isDetected {
@@ -627,6 +650,7 @@ final class AcousticHudStore {
             var lastUiEmit = Date.distantPast
             var floorTracker = NoiseFloorTracker()
             var seenNormalizationGeneration = -1
+            var negativeCapture: NegativeExampleCapture?
 
             while !Task.isCancelled {
                 guard buffer.popExact(hopSize, into: &hopChunk) else {
@@ -825,13 +849,33 @@ final class AcousticHudStore {
                     now: now
                 )
 
-                // Stage 2: capture the matched raw frames on trigger so a double-tap can learn it as negative
-                if let triggered = transition.triggeredEvent {
-                    let captureLen = min(recentRawFrames.count, max(12, min(40, matchResult?.bestSlot.templateFrames.count ?? 28)))
-                    let capturedRaw = Array(recentRawFrames.suffix(captureLen))
-                    _ = triggered
+                // Stage 2: capture the detected sound so a double-tap can learn it as a negative.
+                // The trigger fires a few hops into the sound, so keep recording for about one template
+                // length afterwards and publish the loud part once the sound has had time to finish.
+                if var capture = negativeCapture {
+                    capture.append(rawBands: rawBands, rms: frameRms)
+                    if capture.isComplete {
+                        let completed = capture.trimmedRawFrames
+                        sharedLock.withLock { state in
+                            state.lastTriggeredRawFrames = completed
+                        }
+                        negativeCapture = nil
+                    } else {
+                        negativeCapture = capture
+                    }
+                }
+                if transition.triggeredEvent != nil {
+                    let captureLen = max(12, min(NegativeExampleCapture.maxTemplateFrames, matchResult?.bestSlot.templateFrames.count ?? 28))
+                    let capture = NegativeExampleCapture(
+                        preTriggerRawFrames: Array(recentRawFrames.suffix(captureLen)),
+                        preTriggerRms: Array(recentRms.suffix(captureLen)),
+                        postTriggerFrames: captureLen
+                    )
+                    negativeCapture = capture
+                    // Publish what is available now in case the double tap comes before the capture completes
+                    let partial = capture.trimmedRawFrames
                     sharedLock.withLock { state in
-                        state.lastTriggeredRawFrames = capturedRaw
+                        state.lastTriggeredRawFrames = partial
                     }
                 }
 
@@ -1043,18 +1087,10 @@ final class AcousticHudStore {
             return []
         }
 
-        let activeThreshold = peakRms * 0.28
-        if let firstActive = frameEntries.firstIndex(where: { $0.rms >= activeThreshold }),
-           let lastActive = frameEntries.lastIndex(where: { $0.rms >= activeThreshold }) {
-            let trimStart = max(0, firstActive - 1)
-            let trimEnd = min(frameEntries.count - 1, lastActive + 1)
-            let trimmed = frameEntries[trimStart...trimEnd].map(\.rawBands)
-            if trimmed.count >= 6 {
-                return Array(trimmed.prefix(40))
-            }
-        }
-
-        return Array(frameEntries.map(\.rawBands).prefix(40))
+        return NegativeExampleCapture.trimToActiveFrames(
+            rawFrames: frameEntries.map(\.rawBands),
+            rmsValues: frameEntries.map(\.rms)
+        )
     }
 
     nonisolated static func buildNormalizedTemplate(

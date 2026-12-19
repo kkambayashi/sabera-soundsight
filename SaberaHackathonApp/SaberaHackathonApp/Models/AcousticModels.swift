@@ -140,11 +140,18 @@ struct AcousticConfig: Equatable, Codable, Sendable {
     // MARK: - Stage 2 (DTW & Double-Tap Negative Learning — toggleable back to Stage 0/1)
 
     /// Uses Sakoe-Chiba banded DTW instead of fixed-rate sliding cosine matching.
-    var useDtwMatcher: Bool = true
+    /// Off by default: cosine already tolerates 0.75-1.35x tempo for chimes, DTW roughly doubled
+    /// background-music false alarms, and in Debug builds it costs 9-18 ms per 16 ms hop.
+    /// Kept as a toggle for voice-call detection experiments.
+    var useDtwMatcher: Bool = false
     /// Suppresses positive matches when a learned negative example scores within `negativeMargin`.
     var enableNegativeSuppression: Bool = true
     /// Positive score must beat `bestNegativeScore + negativeMargin` to fire.
     var negativeMargin: Float = 0.08
     /// Grace period after single-tap dismissal during which a follow-up double-tap still learns the false alarm.
     var negativeLearningGraceSeconds: TimeInterval = 2.0
+    /// A double-tapped detection is not learned when it is at least this similar to an enrolled sound:
+    /// learning it would also suppress the real sound (e.g. an accidental double tap on a real doorbell).
+    /// Synthetic tests: real doorbell / near-identical chime 0.86-1.00, background-music false alarms <= 0.80.
+    var negativeGuardSimilarity: Float = 0.84
 }

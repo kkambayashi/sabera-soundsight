@@ -445,6 +445,68 @@ do {
     expect(!sm.canRegisterNegative(now: tNext.addingTimeInterval(2.50)), "Negative candidate expires after 2.0 s grace window")
 }
 
+// MARK: - 8. Stage 2 Negative Example Capture & Look-Alike Guard
+
+print("=== 8. Stage 2 Negative Capture & Guard ===")
+do {
+    let extractor = FeatureExtractor(sampleRate: 16_000, fftSize: 512, hopSize: 256, bandCount: 24)
+
+    /// Raw bands + RMS per hop, using a rolling 512 window like the DSP loop.
+    func rawAndRms(_ samples: [Float]) -> (raw: [[Float]], rms: [Float]) {
+        var rolling = [Float](repeating: 0, count: extractor.fftSize)
+        var raw: [[Float]] = [], rms: [Float] = []
+        var start = 0
+        while start + extractor.hopSize <= samples.count {
+            rolling.replaceSubrange(0..<(extractor.fftSize - extractor.hopSize), with: rolling[extractor.hopSize...])
+            rolling.replaceSubrange((extractor.fftSize - extractor.hopSize)..., with: samples[start..<(start + extractor.hopSize)])
+            raw.append(extractor.extractRawLogBands(from: rolling[...]))
+            rms.append(FeatureExtractor.computeRms(rolling))
+            start += extractor.hopSize
+        }
+        return (raw, rms)
+    }
+
+    // 0.5 s quiet, 0.5 s chime, 0.5 s quiet
+    let quiet = makeColoredRoomNoise(sampleCount: 8_000, amplitude: 0.005, seed: 0x8001)
+    let chime = makeTonalBurst(sampleCount: 8_000, freqA: 880, freqB: 1760, amplitude: 0.4)
+    let clip = rawAndRms(quiet + chime + makeColoredRoomNoise(sampleCount: 8_000, amplitude: 0.005, seed: 0x8002))
+    let chimeStart = 8_000 / 256, chimeEnd = 16_000 / 256
+
+    // 8a: Trimming keeps the loud part only (like slot enrollment)
+    let trimmed = NegativeExampleCapture.trimToActiveFrames(rawFrames: clip.raw, rmsValues: clip.rms)
+    expect(trimmed.count >= chimeEnd - chimeStart && trimmed.count <= chimeEnd - chimeStart + 4,
+           "Trimming keeps only the loud part (\(trimmed.count) frames for a \(chimeEnd - chimeStart)-frame sound)")
+
+    // 8b: A trigger a few hops into the sound still captures the whole sound once the capture completes
+    let triggerHop = chimeStart + 4
+    var capture = NegativeExampleCapture(
+        preTriggerRawFrames: Array(clip.raw[..<triggerHop].suffix(30)),
+        preTriggerRms: Array(clip.rms[..<triggerHop].suffix(30)),
+        postTriggerFrames: 30
+    )
+    let atTrigger = capture.trimmedRawFrames.count
+    var hop = triggerHop
+    while !capture.isComplete && hop < clip.raw.count {
+        capture.append(rawBands: clip.raw[hop], rms: clip.rms[hop])
+        hop += 1
+    }
+    expect(capture.isComplete && capture.trimmedRawFrames.count >= chimeEnd - chimeStart,
+           "Capture completes after the trigger and holds the whole sound (\(atTrigger) -> \(capture.trimmedRawFrames.count) frames)")
+
+    // 8c: Guard similarity is high for the same sound and low for an unrelated one
+    let template = trimmed.map { FeatureExtractor.normalizeBands($0) }
+    let sameSound = capture.trimmedRawFrames.map { FeatureExtractor.normalizeBands($0) }
+    let otherClip = rawAndRms(quiet + makeTonalBurst(sampleCount: 8_000, freqA: 300, freqB: 2900, amplitude: 0.4))
+    let otherSound = NegativeExampleCapture.trimToActiveFrames(rawFrames: otherClip.raw, rmsValues: otherClip.rms)
+        .map { FeatureExtractor.normalizeBands($0) }
+    let defaultGuard = AcousticConfig().negativeGuardSimilarity
+    let sameSim = NegativeExampleCapture.templateSimilarity(sameSound, template)
+    let otherSim = NegativeExampleCapture.templateSimilarity(otherSound, template)
+    expect(sameSim >= defaultGuard, String(format: "Guard catches the enrolled sound itself (%.2f >= %.2f)", sameSim, defaultGuard))
+    expect(otherSim < defaultGuard, String(format: "Guard lets an unrelated sound be learned (%.2f < %.2f)", otherSim, defaultGuard))
+    expect(NegativeExampleCapture.templateSimilarity(template, sameSound) == sameSim, "Guard similarity does not depend on argument order")
+}
+
 print("\nAcousticCore Tests Summary: \(passedCount) passed, \(failedCount) failed")
 if failedCount > 0 {
     exit(1)

@@ -5,8 +5,10 @@ import Foundation
 /// over normalized cosine frame distances.
 ///
 /// Absorbs tempo/speed variations (e.g., human callouts or slight chime/timer pacing shifts)
-/// while keeping compute lightweight (< 0.2 ms per hop on iOS) via rolling DP rows and
-/// pre-normalized frame vectors.
+/// using rolling DP rows and pre-normalized frame vectors.
+///
+/// Cost (Mac, 2 slots): ~0.5-0.7 ms per hop in Release but ~9-18 ms in Debug (-Onone) with 0-8
+/// negatives, against a 16 ms hop budget. Off by default (`AcousticConfig.useDtwMatcher`).
 struct DTWWindowMatcher: SoundMatcher {
     /// Sakoe-Chiba warping band ratio relative to template length (0.28 allows ~±28% speed warp).
     var bandRatio: Float = 0.28

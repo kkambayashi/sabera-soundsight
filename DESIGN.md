@@ -30,8 +30,9 @@
 | Stage | 内容 | 状態 |
 |---|---|---|
 | 0 | 音の登録（2 秒録音から音の部分を自動で切り出し・最大 2 スロット）、常時照合（24 バンド特徴量＋Cosine）、HUD 通知、タップで消去 | 実装済み |
-| 1 | 会場ノイズ対策：ノイズ床キャリブレーション、オンセットゲート、iPhone 側のリアルタイム調整 UI、HUD 右上の SNR 表示 | 実装予定 |
-| 2 | DTW 照合（速さのズレを吸収）、ダブルタップで誤検知を学習（負例）、IMU による動きノイズ抑制（余力枠） | 実装予定 |
+| 1 | 会場ノイズ対策：ノイズ床キャリブレーション（会場の音量が変わると自動で測り直す）、オンセットゲート、iPhone 側のリアルタイム調整 UI、HUD 右上の SNR 表示 | 実装済み |
+| 2 | ダブルタップで誤検知を学習（負例）、DTW 照合（既定 OFF・呼びかけ検出用に残す） | 実装済み |
+| 2 | IMU による動きノイズ抑制 | 未実装（余力枠） |
 | 余力枠 | 人の呼びかけ（「〇〇さん」）の検知 | 時間があれば |
 
 - 音声入力は 3 系統を切り替えられる：**SABERA マイク（本線）** / iPhone マイク（保険） / テスト音（Simulator・デモ保険）。
@@ -46,7 +47,7 @@ AudioFrameSource（SABERA / iPhone / Simulated, 16kHz mono Float）
   → RingBuffer
   → FeatureExtractor（512 FFT / hop 256 = 16ms, 24 メルバンド log エネルギー）
   → [Stage 1] NoiseProfile（ノイズ床補正）＋ OnsetGate（音の出だしだけ照合）
-  → SoundMatcher（Stage 0: CosineWindowMatcher / Stage 2: DTWWindowMatcher）
+  → SoundMatcher（既定: CosineWindowMatcher / トグルで DTWWindowMatcher。Debug ビルドでは DTW が重い）
   → DetectionStateMachine（連続ヒット・クールダウン・[Stage 2] 負例マージン）
   → GlassesHUDRenderer（576×360 キャンバス）＋ iPhone 側の仮想 HUD ミラー
 ```
@@ -96,7 +97,7 @@ AudioFrameSource（SABERA / iPhone / Simulated, 16kHz mono Float）
 | 操作 | 動作 |
 |---|---|
 | シングルタップ | 検知アラートを確認して消す |
-| ダブルタップ（Stage 2） | 直前の検知を「誤検知」として負例登録し、アラートを消す。シングルタップが先に届く場合に備え、消去後 2 秒間は受け付ける |
+| ダブルタップ（Stage 2） | 直前の検知を「誤検知」として負例登録し、アラートを消す。シングルタップが先に届く場合に備え、消去後 2 秒間は受け付ける。登録音とほぼ同じ音（類似度 0.84 以上）は学習しない（本物まで鳴らなくなるため）。間違えて学習したら iPhone の「負例クリア」で戻す |
 | 長押し | 未使用 |
 
 ---

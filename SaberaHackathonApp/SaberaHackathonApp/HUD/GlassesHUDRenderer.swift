@@ -184,6 +184,17 @@ final class GlassesHUDRenderer {
         ], silent: true)
     }
 
+    /// Tells the wearer a double-tapped detection was not learned because it sounds like an enrolled sound (Stage 2).
+    func renderNegativeRejected(similarSlotLabel: String) {
+        pendingIconTask?.cancel()
+        isCurrentlyInIdleMode = false
+        let safeLabel = Self.sanitizeLabel(similarSlotLabel, maxBytes: 24)
+        sabera.showCanvas([
+            VirtualCanvasItem(id: 0, x: 16, y: 92, width: 544, height: 52, text: "[!] 学習しませんでした"),
+            VirtualCanvasItem(id: 1, x: 16, y: 176, width: 544, height: 48, text: "\(safeLabel) とほぼ同じ音")
+        ], silent: true)
+    }
+
     // MARK: - Formatting & Geometric Icon Rasterizer
 
     static func formatSnr(_ snrDb: Float) -> String {
