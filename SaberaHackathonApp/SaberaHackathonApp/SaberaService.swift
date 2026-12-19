@@ -22,6 +22,21 @@ enum SaberaGesture: String, Equatable {
     }
 }
 
+/// Lock-protected holder for the raw PCM callback, readable from the SDK collector thread.
+final class PcmHandlerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: (@Sendable (Data) -> Void)?
+
+    func set(_ newHandler: (@Sendable (Data) -> Void)?) {
+        lock.withLock { handler = newHandler }
+    }
+
+    func call(_ data: Data) {
+        let current = lock.withLock { handler }
+        current?(data)
+    }
+}
+
 struct SaberaImuSample: Equatable {
     let timestampMs: Int64
     let pitchDegrees: Float
@@ -126,8 +141,8 @@ final class SaberaService {
     var onGesture: ((SaberaGesture) -> Void)?
     var onImuSample: ((SaberaImuSample) -> Void)?
     var onMicPcmChunk: ((Data) -> Void)?
-    /// Thread-safe hook invoked directly from SDK observer without hopping through MainActor first.
-    private var rawPcmHandler: (@Sendable (Data) -> Void)?
+    /// Thread-safe hook invoked directly on the SDK collector thread, without hopping through MainActor.
+    private nonisolated let rawPcmHandler = PcmHandlerBox()
     var onConnectionChanged: ((Bool) -> Void)?
 
     init() {
@@ -377,7 +392,7 @@ final class SaberaService {
     }
 
     func setRawPcmHandler(_ handler: (@Sendable (Data) -> Void)?) {
-        rawPcmHandler = handler
+        rawPcmHandler.set(handler)
     }
 
     /// Partially updates only the given element IDs without clearing other elements (flicker-free).
@@ -511,13 +526,15 @@ final class SaberaService {
         guard !isMicStreaming else { return }
 
         micObserver?.cancel()
-        let obs = SdkFlowObserver(onValue: { [weak self] value in
+        // Mic audio (50 chunks/s) is handled on the SDK thread so a busy main thread never stalls the stream.
+        let pcmHandler = rawPcmHandler
+        let obs = SdkFlowObserver(deliverOnMain: false, onValue: { @Sendable [weak self] value in
             guard let pcm = value as? KotlinByteArray else { return }
-            let (data, level) = Self.extractPcm16(pcm)
+            let (data, level) = SaberaService.extractPcm16(pcm)
+            pcmHandler.call(data)
             Task { @MainActor in
                 self?.micLevel = level
                 self?.onMicPcmChunk?(data)
-                self?.rawPcmHandler?(data)
             }
         })
         micObserver = obs

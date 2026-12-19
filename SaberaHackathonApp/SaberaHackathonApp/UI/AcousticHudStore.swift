@@ -281,7 +281,7 @@ final class AcousticHudStore {
         }
     }
 
-    /// Starts a 1.0-second recording into the specified slot using the currently active audio source.
+    /// Starts a `config.recordDurationSeconds` recording into the specified slot using the currently active audio source.
     func startRecording(slotId: UUID) {
         guard let slot = slots.first(where: { $0.id == slotId }) else { return }
 
@@ -293,7 +293,8 @@ final class AcousticHudStore {
         let targetSamples = Int(config.sampleRate * config.recordDurationSeconds)
         recordingSlotId = slotId
         recordingProgress = 0
-        statusMessage = "録音中: \(slot.label) (1.0秒)..."
+        let durationText = String(format: "%.1f", config.recordDurationSeconds)
+        statusMessage = "録音中: \(slot.label) (\(durationText)秒)..."
 
         dspStateLock.withLock { state in
             state.isRecording = true
@@ -304,7 +305,7 @@ final class AcousticHudStore {
         }
 
         hudRenderer.renderRecording(slotLabel: slot.label, progress: 0)
-        sabera.appendLog("Recording 1.0s -> \(slot.label)")
+        sabera.appendLog("Recording \(durationText)s -> \(slot.label)")
     }
 
     /// Convenience helper for Simulator/Demo: switches to Simulated source, plays a preset tone,
@@ -324,7 +325,9 @@ final class AcousticHudStore {
             startMonitoring()
         }
         startRecording(slotId: slotId)
-        simulatedSource.trigger(preset: preset, durationSeconds: config.recordDurationSeconds)
+        // Keep the preset at its native 1.0 s length: presets stretch with duration, and `playSimulatedSound`
+        // plays them at 0.9 s, so a longer enrollment tone would no longer match the test playback.
+        simulatedSource.trigger(preset: preset, durationSeconds: 1.0)
     }
 
     /// Plays a synthesized test sound through `SimulatedAudioSource` to test live detection end-to-end.

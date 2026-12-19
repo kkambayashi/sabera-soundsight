@@ -5,4 +5,4 @@
 
 1. `@AGENTS.md` — 共通ルール・フォルダ構成・ビルドコマンド
 2. `@SABERA_SDK_CHEATSHEET.md` — Sabera App SDK 1.2.1 の正確な Swift API と制約
-3. `@DESIGN.md` — AnchorLens の設計書・576×360 HUD レイアウト・30 秒デモ台本
+3. `@DESIGN.md` — Sound Fingerprint HUD（音通知アプリ）の設計書・576×360 HUD レイアウト・30 秒デモ台本（初期案の AnchorLens は廃止済み）

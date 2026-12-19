@@ -94,8 +94,9 @@ struct AcousticConfig: Equatable, Codable, Sendable {
     var fftSize: Int = 512
     var hopSize: Int = 256
     var bandCount: Int = 24
-    /// Recording duration when enrolling a new sound slot.
-    var recordDurationSeconds: Double = 1.0
+    /// Recording duration when enrolling a new sound slot. Leading/trailing silence is trimmed afterwards,
+    /// so a longer window only gives the user more time between pressing record and making the sound.
+    var recordDurationSeconds: Double = 2.0
     /// Cosine similarity threshold (0.0 ... 1.0).
     var similarityThreshold: Float = 0.78
     /// Minimum signal RMS to evaluate matching (prevents silence from matching).

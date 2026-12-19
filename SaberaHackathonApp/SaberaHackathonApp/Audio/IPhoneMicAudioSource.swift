@@ -24,8 +24,18 @@ final class IPhoneMicAudioSource: AudioFrameSource {
     func start() throws {
         guard !isRunning else { return }
 
+        // Always record from the iPhone's built-in mic. Target users often wear Bluetooth earphones:
+        // allowing HFP would capture from the earphone mic and drop their audio to call quality.
+        // A2DP + mixWithOthers keeps their music playing in full quality while we listen.
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try session.setCategory(
+            .playAndRecord,
+            mode: .measurement,
+            options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]
+        )
+        if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+            try session.setPreferredInput(builtInMic)
+        }
         try session.setActive(true)
 
         let audioEngine = AVAudioEngine()

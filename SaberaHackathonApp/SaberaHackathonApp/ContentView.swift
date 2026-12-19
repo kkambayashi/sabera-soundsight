@@ -257,7 +257,7 @@ struct ContentView: View {
                 Button {
                     store.startRecording(slotId: slot.id)
                 } label: {
-                    Label(isRecordingThis ? "録音中..." : "1.0秒 録音", systemImage: "record.circle")
+                    Label(isRecordingThis ? "録音中..." : String(format: "%.0f秒 録音", store.config.recordDurationSeconds), systemImage: "record.circle")
                         .font(.caption.bold())
                         .frame(maxWidth: .infinity)
                 }
