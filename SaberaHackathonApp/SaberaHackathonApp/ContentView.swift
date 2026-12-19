@@ -365,6 +365,14 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                 Spacer()
+                Button("お試し通知") {
+                    store.previewNotification()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .controlSize(.mini)
+                .disabled(store.recordingSlotId != nil || store.isCalibratingNoise)
+
                 Button("再描画") {
                     store.forceRefreshHud()
                 }
@@ -495,7 +503,7 @@ struct ContentView: View {
                     let preset: SimulatedSoundPreset = index == 0 ? .timerChime : .electronicBeep
                     store.recordSimulatedPreset(preset, into: slot.id)
                 } label: {
-                    Text("テスト登録")
+                    Text(store.selectedInputSource == .simulator ? "テスト登録" : "自動登録")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)

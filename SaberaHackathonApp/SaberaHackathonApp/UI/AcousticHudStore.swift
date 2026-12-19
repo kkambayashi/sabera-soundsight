@@ -121,8 +121,12 @@ final class AcousticHudStore {
     private var hudTickTask: Task<Void, Never>?
     private var negativeFeedbackTask: Task<Void, Never>?
     private var isShowingNegativeFeedback = false
+    private var previewDismissTask: Task<Void, Never>?
+    private var isShowingPreviewAlert = false
+    private var autoEnrollSpeakerTask: Task<Void, Never>?
 
     private static let maxNegativeSlots = 8
+    private static let savedSlotsStorageKey = "soundsight.enrolledSlots.v1"
 
     private struct DspSharedState: Sendable {
         var config: AcousticConfig
@@ -191,7 +195,7 @@ final class AcousticHudStore {
             SoundSlot(label: "インターホン", iconKind: .doorbell),
             SoundSlot(label: "スマホ通知", iconKind: .notification)
         ]
-        self.slots = defaultSlots
+        self.slots = Self.loadSavedSlots() ?? defaultSlots
 
         #if targetEnvironment(simulator)
         self.selectedInputSource = .simulator
@@ -499,12 +503,14 @@ final class AcousticHudStore {
         guard let idx = slots.firstIndex(where: { $0.id == slotId }) else { return }
         slots[idx].label = label
         syncSlotsToDsp()
+        saveSlots()
     }
 
     func updateSlotIcon(slotId: UUID, iconKind: SoundIconKind) {
         guard let idx = slots.firstIndex(where: { $0.id == slotId }) else { return }
         slots[idx].iconKind = iconKind
         syncSlotsToDsp()
+        saveSlots()
     }
 
     func clearSlot(slotId: UUID) {
@@ -515,6 +521,7 @@ final class AcousticHudStore {
         peakScoresBySlotId[slotId] = 0
         peakScoreTimestampBySlotId[slotId] = nil
         syncSlotsToDsp()
+        saveSlots()
         sabera.appendLog("Cleared slot: \(slots[idx].label)")
         if !hudState.isDetected {
             renderIdleNow(forceFull: true)
@@ -548,8 +555,10 @@ final class AcousticHudStore {
         sabera.appendLog("Recording \(durationText)s -> \(slot.label)")
     }
 
-    /// Convenience helper for Simulator/Demo: switches to Simulated source, plays a preset tone,
-    /// and immediately enrolls it into the given slot via the real DSP pipeline.
+    /// One-tap auto enrollment helper:
+    /// - When using the Simulated source, feeds the preset directly into the DSP pipeline.
+    /// - When using a real mic (SABERA or iPhone), keeps the current mic input intact, starts recording,
+    ///   and plays the preset through the iPhone speaker 0.35s later so real-hardware demos work seamlessly.
     func recordSimulatedPreset(_ preset: SimulatedSoundPreset, into slotId: UUID) {
         guard let idx = slots.firstIndex(where: { $0.id == slotId }) else { return }
         let defaultLabels: Set<String> = [
@@ -561,15 +570,62 @@ final class AcousticHudStore {
         }
         slots[idx].iconKind = preset.suggestedIcon
         syncSlotsToDsp()
+        saveSlots()
 
-        if selectedInputSource != .simulator {
-            selectInputSource(.simulator, restartIfMonitoring: true)
-        }
         if !isMonitoring {
             startMonitoring()
+            guard isMonitoring else { return }
         }
         startRecording(slotId: slotId)
-        simulatedSource.trigger(preset: preset, durationSeconds: 1.0)
+
+        autoEnrollSpeakerTask?.cancel()
+        if selectedInputSource == .simulator {
+            simulatedSource.trigger(preset: preset, durationSeconds: 1.0)
+        } else {
+            autoEnrollSpeakerTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, let self, self.recordingSlotId == slotId else { return }
+                self.playSpeakerTestSound(preset)
+            }
+        }
+    }
+
+    /// Shows a 3-second preview notification on both the glasses HUD and iPhone banner so first-time guests
+    /// can experience the visual alert immediately before recording any sounds.
+    func previewNotification(slotId: UUID? = nil) {
+        let targetSlot = slots.first(where: { $0.id == slotId })
+            ?? slots.first(where: \.isRegistered)
+            ?? slots.first
+        guard let targetSlot else { return }
+
+        negativeFeedbackTask?.cancel()
+        isShowingNegativeFeedback = false
+        previewDismissTask?.cancel()
+
+        let event = DetectionEvent(
+            slotId: targetSlot.id,
+            label: targetSlot.label,
+            iconKind: targetSlot.iconKind,
+            confidence: 0.92
+        )
+        isShowingPreviewAlert = true
+        hudState = .detected(event)
+        statusMessage = "お試し通知を表示中: \(event.label)"
+        hudRenderer.renderDetected(
+            event: event,
+            showNegativeHint: config.enableNegativeSuppression
+        )
+        sabera.appendLog("Preview alert: \(event.label)")
+
+        let duration = max(1.5, config.alertDisplaySeconds)
+        previewDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(duration * 1000)))
+            guard !Task.isCancelled, let self, self.isShowingPreviewAlert else { return }
+            self.isShowingPreviewAlert = false
+            self.hudState = .idle
+            self.statusMessage = self.isMonitoring ? "監視中 (\(self.selectedInputSource.rawValue))" : "音声監視を開始して音を登録してください"
+            self.renderIdleNow(forceFull: true)
+        }
     }
 
     /// Plays a synthesized test sound through `SimulatedAudioSource` (internal mock pipeline).
@@ -604,6 +660,14 @@ final class AcousticHudStore {
     }
 
     func dismissDetectedAlert() {
+        if isShowingPreviewAlert {
+            previewDismissTask?.cancel()
+            isShowingPreviewAlert = false
+            hudState = .idle
+            statusMessage = "プレビュー通知を閉じました"
+            renderIdleNow(forceFull: true)
+            return
+        }
         dspQueue.async { [weak self, stateMachine] in
             let transition = stateMachine.dismissAlert(now: Date())
             Task { @MainActor [weak self] in
@@ -1022,7 +1086,7 @@ final class AcousticHudStore {
                 if self.micChunksPerSecond != liveChunks {
                     self.micChunksPerSecond = liveChunks
                 }
-                if self.hudState.isDetected {
+                if self.hudState.isDetected && !self.isShowingPreviewAlert {
                     let transition = self.stateMachine.tick(now: now)
                     if transition.stateChanged {
                         self.hudState = transition.state
@@ -1043,7 +1107,9 @@ final class AcousticHudStore {
         liveNoiseFloorBands = snapshot.noiseFloorBands
         liveScoresBySlotId = snapshot.scoresBySlotId
         liveNegativeScore = snapshot.bestNegativeScore
-        hudState = snapshot.transition.state
+        if snapshot.transition.triggeredEvent != nil || !isShowingPreviewAlert {
+            hudState = snapshot.transition.state
+        }
 
         // Track 3-second rolling peak score per slot for easy live tuning
         let now = Date()
@@ -1058,6 +1124,8 @@ final class AcousticHudStore {
         }
 
         if let triggered = snapshot.transition.triggeredEvent {
+            previewDismissTask?.cancel()
+            isShowingPreviewAlert = false
             negativeFeedbackTask?.cancel()
             isShowingNegativeFeedback = false
             detectionLogs.insert(triggered, at: 0)
@@ -1097,10 +1165,25 @@ final class AcousticHudStore {
         slots[idx].rawTemplateFrames = rawFrames
         slots[idx].templateFrames = templateFrames
         syncSlotsToDsp()
+        saveSlots()
         lastErrorMessage = nil
         statusMessage = "登録完了: \(slots[idx].label) (\(templateFrames.count) frames)"
         sabera.appendLog("Enrolled \(slots[idx].label) (\(templateFrames.count) frames)")
         renderIdleNow(forceFull: true)
+    }
+
+    private func saveSlots() {
+        guard let data = try? JSONEncoder().encode(slots) else { return }
+        UserDefaults.standard.set(data, forKey: Self.savedSlotsStorageKey)
+    }
+
+    private static func loadSavedSlots() -> [SoundSlot]? {
+        guard let data = UserDefaults.standard.data(forKey: savedSlotsStorageKey),
+              let decoded = try? JSONDecoder().decode([SoundSlot].self, from: data),
+              decoded.count == 2 else {
+            return nil
+        }
+        return decoded
     }
 
     private func finishNoiseCalibration(profile: NoiseProfile) {
