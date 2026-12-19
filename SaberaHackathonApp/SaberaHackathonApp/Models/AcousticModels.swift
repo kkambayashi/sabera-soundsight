@@ -161,6 +161,9 @@ struct AcousticConfig: Equatable, Codable, Sendable {
     var onsetHoldSeconds: TimeInterval = 1.6
     /// Displays `SNR +XXdB` on the top-right of the glasses Idle HUD.
     var showHudSnr: Bool = true
+    /// Focus mode: clears the glasses canvas completely while idle so the view stays 100% unobstructed,
+    /// lighting up only when a sound alert (or recording/calibration) occurs.
+    var hideIdleHud: Bool = false
 
     // MARK: - Stage 2 (DTW & Double-Tap Negative Learning — toggleable back to Stage 0/1)
 

@@ -293,6 +293,12 @@ struct ContentView: View {
                             text: store.isStage1Enabled ? "ノイズ対策 ON" : "ノイズ対策 OFF",
                             color: store.isStage1Enabled ? .blue : .secondary
                         )
+                        if store.config.hideIdleHud {
+                            statusBadge(
+                                text: "集中モード",
+                                color: .purple
+                            )
+                        }
                         if store.config.enableMotionSuppression {
                             statusBadge(
                                 text: store.isMotionSuppressed ? "動き検知中" : "動き抑制 ON",
@@ -823,15 +829,34 @@ private struct SettingsSheetView: View {
 
                 // 3. Glasses Display Preferences
                 Section {
+                    Toggle(isOn: Binding(
+                        get: { store.config.hideIdleHud },
+                        set: { store.config.hideIdleHud = $0 }
+                    )) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("通知のときだけ表示（集中モード）")
+                                Text("待機中は何も表示せず、作業中の視界をクリアに保ちます")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "eye.slash")
+                                .foregroundStyle(.purple)
+                        }
+                    }
+
                     Toggle(isOn: $store.enableHudIconBitmap) {
                         Label("グラスに通知アイコンを表示", systemImage: "bell.badge")
                     }
 
-                    Toggle(isOn: Binding(
-                        get: { store.config.showHudSnr },
-                        set: { store.config.showHudSnr = $0 }
-                    )) {
-                        Label("待機中に音の強さ (SNR) を表示", systemImage: "chart.bar")
+                    if !store.config.hideIdleHud {
+                        Toggle(isOn: Binding(
+                            get: { store.config.showHudSnr },
+                            set: { store.config.showHudSnr = $0 }
+                        )) {
+                            Label("待機中に音の強さ (SNR) を表示", systemImage: "chart.bar")
+                        }
                     }
                 } header: {
                     Text("グラスの表示")

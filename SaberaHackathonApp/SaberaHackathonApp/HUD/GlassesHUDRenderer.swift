@@ -20,6 +20,7 @@ final class GlassesHUDRenderer {
     private var lastIdleHeaderText: String = ""
     private var lastIdleSnrText: String = ""
     private var isCurrentlyInIdleMode = false
+    private var isIdleDisplayHidden = false
 
     /// Minimum intervals between partial BLE updates in Idle mode (DESIGN.md spec).
     private let idleMeterMinInterval: TimeInterval = 0.40
@@ -48,8 +49,22 @@ final class GlassesHUDRenderer {
         registeredSlotCount: Int,
         rmsLevel: Float,
         snrDb: Float? = nil,
+        hideDisplay: Bool = false,
         forceFull: Bool = false
     ) {
+        if hideDisplay {
+            if forceFull || !isCurrentlyInIdleMode || !isIdleDisplayHidden {
+                pendingGraphicsTask?.cancel()
+                isCurrentlyInIdleMode = true
+                isIdleDisplayHidden = true
+                lastIdleHeaderText = ""
+                lastIdleMeterText = ""
+                lastIdleSnrText = ""
+                sabera.clearCanvas()
+            }
+            return
+        }
+
         let header = registeredSlotCount > 0
             ? "● 待機中 ・ \(registeredSlotCount)音"
             : "○ 待機中 ・ 未登録"
@@ -57,9 +72,10 @@ final class GlassesHUDRenderer {
         let snrText = snrDb.map { Self.formatSnr($0) } ?? ""
         let now = Date()
 
-        if forceFull || !isCurrentlyInIdleMode {
+        if forceFull || !isCurrentlyInIdleMode || isIdleDisplayHidden {
             pendingGraphicsTask?.cancel()
             isCurrentlyInIdleMode = true
+            isIdleDisplayHidden = false
             lastIdleHeaderText = header
             lastIdleMeterText = meter
             lastIdleSnrText = snrText
@@ -143,6 +159,7 @@ final class GlassesHUDRenderer {
     func renderDetected(event: DetectionEvent, showNegativeHint: Bool = true) {
         pendingGraphicsTask?.cancel()
         isCurrentlyInIdleMode = false
+        isIdleDisplayHidden = false
         lastIdleHeaderText = ""
         lastIdleMeterText = ""
         lastIdleSnrText = ""
@@ -210,6 +227,7 @@ final class GlassesHUDRenderer {
     func renderRecording(slotLabel: String, progress: Double) {
         pendingGraphicsTask?.cancel()
         isCurrentlyInIdleMode = false
+        isIdleDisplayHidden = false
         let safeLabel = Self.sanitizeLabel(slotLabel, maxBytes: 18)
         let pct = max(0, min(100, Int(round(progress * 100))))
         sabera.showCanvas([
@@ -240,6 +258,7 @@ final class GlassesHUDRenderer {
     func renderCalibratingNoise(progress: Double) {
         pendingGraphicsTask?.cancel()
         isCurrentlyInIdleMode = false
+        isIdleDisplayHidden = false
         let pct = max(0, min(100, Int(round(progress * 100))))
         sabera.showCanvas([
             VirtualCanvasItem(id: 0, x: 24, y: 76, width: 528, height: 48, text: "● 周囲ノイズ計測中"),
@@ -263,6 +282,7 @@ final class GlassesHUDRenderer {
     func renderNegativeLearned(totalNegativeCount: Int) {
         pendingGraphicsTask?.cancel()
         isCurrentlyInIdleMode = false
+        isIdleDisplayHidden = false
         sabera.showCanvas([
             VirtualCanvasItem(id: 0, x: 24, y: 92, width: 528, height: 52, text: "○ 誤検知を学習しました"),
             VirtualCanvasItem(id: 1, x: 24, y: 168, width: 528, height: 48, text: "除外パターン ・ \(totalNegativeCount)件")
@@ -285,6 +305,7 @@ final class GlassesHUDRenderer {
     func renderNegativeRejected(similarSlotLabel: String) {
         pendingGraphicsTask?.cancel()
         isCurrentlyInIdleMode = false
+        isIdleDisplayHidden = false
         let safeLabel = Self.sanitizeLabel(similarSlotLabel, maxBytes: 24)
         sabera.showCanvas([
             VirtualCanvasItem(id: 0, x: 24, y: 92, width: 528, height: 52, text: "! 学習をスキップ"),

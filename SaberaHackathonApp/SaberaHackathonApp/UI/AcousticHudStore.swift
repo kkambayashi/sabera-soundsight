@@ -41,6 +41,9 @@ final class AcousticHudStore {
             if oldValue.showHudSnr != updated.showHudSnr && !hudState.isDetected {
                 renderIdleNow(forceFull: false)
             }
+            if oldValue.hideIdleHud != updated.hideIdleHud && !hudState.isDetected {
+                renderIdleNow(forceFull: true)
+            }
             if oldValue.enableMotionSuppression != updated.enableMotionSuppression {
                 syncMotionSuppressionImuState(enabled: updated.enableMotionSuppression)
             }
@@ -326,6 +329,7 @@ final class AcousticHudStore {
             registeredSlotCount: registeredSlotCount,
             rmsLevel: inputRms,
             snrDb: activeHudSnrDb,
+            hideDisplay: config.hideIdleHud,
             forceFull: forceFull
         )
     }

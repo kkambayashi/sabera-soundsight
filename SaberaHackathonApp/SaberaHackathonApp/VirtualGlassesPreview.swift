@@ -99,9 +99,9 @@ struct VirtualGlassesPreview: View {
                         }
 
                         if items.isEmpty && canvasImages.isEmpty {
-                            Text("CLEAR")
+                            Text("通知待機中（非表示）")
                                 .font(.caption2.monospaced())
-                                .foregroundStyle(hudGreen.opacity(0.35))
+                                .foregroundStyle(hudGreen.opacity(0.45))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             ForEach(items) { item in
