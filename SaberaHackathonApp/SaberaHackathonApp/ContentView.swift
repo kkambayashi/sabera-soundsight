@@ -57,7 +57,7 @@ struct ContentView: View {
             }
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: store.hudState)
             .animation(.easeInOut(duration: 0.22), value: isDemoMode)
-            .navigationTitle(isDemoMode ? "SoundSight 体験" : "SoundSight")
+            .navigationTitle("SoundSight")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -69,22 +69,16 @@ struct ContentView: View {
                     .accessibilityLabel("使い方")
                 }
 
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        isDemoMode.toggle()
-                    } label: {
-                        Text(isDemoMode ? "通常" : "体験")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                (isDemoMode ? Color.green : Color.accentColor).opacity(0.16),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(isDemoMode ? .green : .accentColor)
+                ToolbarItem(placement: .principal) {
+                    Picker("表示モード", selection: $isDemoMode) {
+                        Text("通常").tag(false)
+                        Text("体験").tag(true)
                     }
-                    .accessibilityLabel("体験デモモード切替")
+                    .pickerStyle(.segmented)
+                    .frame(width: 132)
+                }
 
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showSettingsSheet = true
                     } label: {
