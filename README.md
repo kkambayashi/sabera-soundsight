@@ -1,57 +1,123 @@
-# SABERA 1 DAY HACKATHON — iOS Starter Project
+# SoundSight
 
-2026年12月19日（土）開催の **SABERA 1 DAY HACKATHON** 向け iOS（Swift / SwiftUI）スタータープロジェクトです。
+> **音を、目で見る。** — SABERA スマートグラス向け・完全オンデバイス音響通知 HUD
 
-## フォルダ構成
+**SoundSight** は、**SABERA 1 DAY HACKATHON（2026-12-19）** で制作した iOS（Swift / SwiftUI / Accelerate）アプリです。  
+玄関インターホン・スマホ通知音・キッチンタイマーなどの生活音を 2 秒録音しておくだけで、SABERA グラスのマイクで常時リアルタイム照合し、**目線を逸らさずに右目の 576×360 グリーン HUD へスマホ通知風にお知らせ**します。
+
+クラウド LLM や文字起こし API は一切使わず、**すべて iPhone 内でオフライン完結**するため、低遅延かつプライバシーも安心です。
+
+---
+
+## 解決する課題
+
+- **ノイズキャンセリング / イヤホン装着中**：作業や音楽に集中していてチャイムや呼びかけに気づけない
+- **耳が聞こえない・聞こえにくい**：玄関チャイムや家電アラームなどの生活音を見逃しやすい
+- **目を離せない作業中**：調理・PC 作業などでスマホや時計の画面を確認できない
+
+SABERA の **右目単眼 HUD**・**耳元マイク**・**テンプルタップ** を組み合わせることで、普段は透明なメガネのまま、必要な音が鳴った瞬間だけ視界に通知が浮かび上がり、iPhone を取り出さずに確認できます。
+
+---
+
+## 主な機能
+
+- **2 秒ワンショット音登録（最大 2 スロット）**
+  - 録音したクリップから無音部分を自動トリミングして特徴量を抽出。通知名とアイコン（インターホン / スマホ通知 / タイマー / 呼びかけ / 汎用波形）を自由に設定可能。
+- **完全オンデバイス DSP パイプライン（Accelerate / vDSP）**
+  - 16 kHz PCM16 音声を 16 ms ホップ（FFT 512 / 24 メルバンド対数エネルギー）でリアルタイム解析。
+- **にぎやかな会場でも安定するノイズ対策**
+  - 周囲ノイズ床キャリブレーション＆自動追従（`NoiseFloorTracker`）＋ 音の出だしだけ照合するオンセットゲート（`OnsetGate`）。
+- **テンプル操作＆その場で誤検知学習**
+  - **1 回タップ**：通知を確認して閉じる
+  - **2 回タップ**：誤検知をその場で「除外パターン（負例）」として学習し、次回から抑制（登録音と酷似した音は誤学習防止ガードで保護）
+- **IMU 動きノイズ対策**
+  - 歩行や首振りによる衣擦れ・風切り音の間は自動で判定しきい値を引き上げ、誤通知を抑えつつ本物のチャイムは逃さない設計（BLE 帯域確認用に既定 OFF、設定から ON 可能）。
+- **8 階調グレースケール HUD & 集中モード**
+  - SABERA の 3-bit（8 階調）グレースケール画像プロトコルを活用し、角丸アイコンタイル・信頼度バー・フェードラインを描画。
+  - **集中モード（通知のときだけ表示）**：待機中はキャンバスを完全クリアして視界 100% 透明に保ち、検知時だけ通知を表示。
+- **3 系統の音声入力 & 仮想 HUD ライブミラー**
+  - **SABERA マイク** / **iPhone 本体マイク**（Bluetooth イヤホン装着時でも本体マイク固定）/ **内蔵シミュレータ** を切り替え可能。実機未接続でも 576×360 の 8 階調仮想プレビューで一気通貫に動作確認可能。
+
+---
+
+## 処理パイプライン
 
 ```text
-sabera-hackathon/
-├── SaberaHackathonApp/          # Xcode プロジェクト（SwiftUI + SaberaIOS 1.2.1 組み込み済み）
-│   ├── SaberaHackathonApp.xcodeproj
-│   └── SaberaHackathonApp/      # ここに .swift ファイルを追加するだけで自動コンパイルされます
-│       ├── SaberaHackathonApp.swift       # SDK 初期化 & onAppActivated
-│       ├── SaberaService.swift            # 接続・表示・IMU・マイク・ジェスチャー・モックHUDラッパー
-│       ├── VirtualGlassesPreview.swift    # 右目576×360グリーン単色HUDの仮想プレビュー＆発表用ミラー
-│       ├── ContentView.swift              # テスト用コックピットUI
-│       ├── SdkFlowObserver.swift          # Kotlin Flow -> Swift 購読ヘルパー
-│       ├── UserDefaultsDevicePersistence.swift
-│       └── Info.plist                     # AccessorySetupKit & BLE バックグラウンド権限設定済み
-├── vendor/sabera-sdk/           # 公式 jig-SABERA/sabera-sdk（ドキュメント・サンプル・Package.swift）
-├── .spm-cache/                  # 解決済み XCFramework キャッシュ（オフラインでも安心）
-└── README.md
+AudioFrameSource (SABERA Mic / iPhone Built-in Mic / Simulated, 16kHz mono Float)
+  -> RingBuffer<Float> (ロック保護・MainActor 非経由)
+  -> FeatureExtractor (Accelerate / vDSP: Hann 窓 -> 512 FFT -> 24 メルバンド対数エネルギー)
+  -> NoiseProfile + NoiseFloorTracker (ノイズ床補正 & 環境変化の自動追従)
+  -> OnsetGate (SNR 上昇 / スペクトルフラックスによる発音区間の抽出)
+  -> SoundMatcher (CosineWindowMatcher / オプションで DTWWindowMatcher)
+  -> MotionGate (IMU による歩行・首振り時のしきい値引き上げ)
+  -> DetectionStateMachine (連続ヒット・スロット別クールダウン・負例マージン)
+  -> GlassesHUDRenderer (576x360 190B 制限対応テキスト + 8 階調 3-bit RLE ビットマップ)
+     + VirtualGlassesPreview (iPhone 側ライブミラー)
 ```
 
-## 初回だけ必要な設定（Xcode で開く前〜直後）
+---
 
-1. **`xcode-select` の向き先を Xcode.app に切り替える**（ターミナルからビルドする場合に推奨）
-   ```bash
-   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-   ```
-2. **Xcode でプロジェクトを開く**
+## プロジェクト構成
+
+```text
+.
+├── SaberaHackathonApp/
+│   ├── SaberaHackathonApp.xcodeproj        # Xcode プロジェクト (SaberaIOS 1.2.1 via SPM)
+│   └── SaberaHackathonApp/
+│       ├── SaberaHackathonApp.swift        # エントリーポイント・SDK 初期化
+│       ├── SaberaService.swift             # BLE 接続・Canvas・IMU・マイク・モック HUD
+│       ├── VirtualGlassesPreview.swift     # 576x360 8 階調ライブミラー
+│       ├── ContentView.swift               # iPhone UI・通知バナー・設定・使い方ガイド
+│       ├── Audio/                          # 音声入力 3 系統・RingBuffer・テスト音スピーカー再生
+│       ├── DSP/                            # FeatureExtractor / NoiseProfile / NoiseFloorTracker / OnsetGate / MotionGate
+│       ├── Matcher/                        # SoundMatcher / Cosine / DTW / NegativeExampleCapture
+│       ├── State/                          # DetectionStateMachine
+│       ├── HUD/                            # GlassesHUDRenderer (8 階調ピクトグラム & 通知レイアウト)
+│       ├── UI/                             # AcousticHudStore (DSP ループ & 状態統合)
+│       └── Models/                         # AcousticConfig / SoundSlot / DetectionEvent
+├── Tests/AcousticCore/main.swift           # コア DSP・照合・状態遷移のユニットテスト (56 件)
+├── scripts/run-core-tests.sh               # macOS 上でコアテストを実行するスクリプト
+├── DESIGN.md                               # 詳細設計書・デモ構成
+└── SABERA_SDK_CHEATSHEET.md                # Sabera App SDK 1.2.1 Swift API まとめ
+```
+
+---
+
+## セットアップ & 実行方法
+
+### 動作要件
+- **Xcode 16 以降**
+- **iOS 18.2 以降**（`SaberaIOS` 1.2.1 の AccessorySetupKit 対応）
+- SABERA スマートグラス（未接続でも Simulator / iPhone 単体で仮想 HUD モードが使えます）
+
+### Xcode でビルド＆実行
+1. プロジェクトを開く：
    ```bash
    open SaberaHackathonApp/SaberaHackathonApp.xcodeproj
    ```
-3. **Signing & Capabilities の設定（iPhone 実機ビルド用）**
-   - 左ペインで `SaberaHackathonApp` プロジェクト → `SaberaHackathonApp` ターゲット → **Signing & Capabilities** タブを開く
-   - **Team** にご自身の Apple ID / Developer Team を選択
-   - **Bundle Identifier**（現在 `com.hackathon.sabera.app`）をユニークなものに変更（例: `com.<yourname>.sabera.hackathon`）
-4. **iPhone（iOS 18.2 以降）または Simulator で Run（⌘R）**
-   - 実機がない状態でも、画面内の **VIRTUAL SABERA HUD（576×360 グリーン表示）** と **擬似ジェスチャーボタン** でそのまま動作確認できます。
-   - 当日 SABERA 実機を受け取ったら、画面右上の **「接続」** ボタンから AccessorySetupKit ダイアログで接続できます。
+2. `SaberaHackathonApp` ターゲットの **Signing & Capabilities** で自身の **Team** と **Bundle Identifier** を設定する。
+3. iPhone 実機または iOS Simulator を選んで **Run（⌘R）**。
+   - **公式アプリとペアリング済みの SABERA 実機を使う場合**：先に公式アプリの「設定 → 端末情報 → ペアリング解除」を行ってから、アプリ内の「接続」ボタンでペアリングしてください。
 
-## 公式ドキュメント（ローカル参照先）
+### コアテストの実行（macOS 単体・Xcode 不要）
+DSP・ノイズ床・オンセットゲート・照合（Cosine / DTW）・負例学習ガード・IMU 動き判定・状態遷移を検証する 56 件のユニットテストを実行できます：
 
-- Getting Started: `vendor/sabera-sdk/docs/getting-started.md`
-- ページごとの使い方: `vendor/sabera-sdk/docs/pages/`
-  - 自由配置キャンバス: `vendor/sabera-sdk/docs/pages/canvas.md`
-  - 画像表示（最大 196×196）: `vendor/sabera-sdk/docs/pages/image.md`
-  - テレプロンプター: `vendor/sabera-sdk/docs/pages/teleprompter.md`
-  - AIチャット: `vendor/sabera-sdk/docs/pages/ai-chat.md`
-- API リファレンス: `vendor/sabera-sdk/docs/api/`
-- 公式アプリとの接続切り替え: `vendor/sabera-sdk/docs/guides/connection-handoff.md`
+```bash
+./scripts/run-core-tests.sh
+```
 
-## 当日の注意点（重要）
+### コマンドラインからのビルド確認
+```bash
+xcodebuild build \
+  -project SaberaHackathonApp/SaberaHackathonApp.xcodeproj \
+  -scheme SaberaHackathonApp \
+  -destination "generic/platform=iOS Simulator" \
+  CODE_SIGNING_ALLOWED=NO
+```
 
-- **公式アプリとすでにペアリング済みの場合**: 公式アプリの「設定 → 端末情報 → ペアリングを解除する」を行ってから接続してください。
-- **対応 iOS バージョン**: `SaberaIOS`（AccessorySetupKit + Opus マイクデコーダ込み）は **iOS 18.2 以降** が必要です。iPhone の iOS バージョンを事前に確認しておきましょう。
-- **開発時のファイル追加**: このプロジェクトは Xcode 16+ の `PBXFileSystemSynchronizedRootGroup` を使用しているため、`SaberaHackathonApp/SaberaHackathonApp/` 配下に `.swift` ファイルを追加するだけで `.xcodeproj` を編集せずに自動ビルドされます。
+---
+
+## 関連ドキュメント
+
+- [DESIGN.md](DESIGN.md) — 課題整理・機能一覧・パイプライン設計
+- [SABERA_SDK_CHEATSHEET.md](SABERA_SDK_CHEATSHEET.md) — Sabera App SDK 1.2.1 の Swift API・BLE 190 バイト制限などの注意点
