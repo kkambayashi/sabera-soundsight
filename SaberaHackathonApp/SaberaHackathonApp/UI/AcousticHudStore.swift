@@ -2,15 +2,18 @@ import Foundation
 import Observation
 import os
 
-/// Snapshot produced on the background DSP queue and delivered to the UI at a throttled cadence.
+/// Snapshot produced on the background DSP loop and delivered to MainActor at a throttled cadence.
 private struct DspTelemetrySnapshot: Sendable {
     let rms: Float
+    let snrDb: Float
+    let isOnsetGateOpen: Bool
     let scoresBySlotId: [UUID: Float]
     let transition: DetectionStateTransition
 }
 
-/// Coordinates the Stage 0 acoustic fingerprint pipeline:
-/// AudioFrameSource -> RingBuffer -> FeatureExtractor (vDSP) -> SoundMatcher -> DetectionStateMachine -> GlassesHUDRenderer.
+/// Coordinates the acoustic fingerprint pipeline:
+/// AudioFrameSource -> RingBuffer -> FeatureExtractor (vDSP) -> [Stage 1] NoiseProfile & OnsetGate
+/// -> SoundMatcher -> DetectionStateMachine -> GlassesHUDRenderer.
 @MainActor
 @Observable
 final class AcousticHudStore {
@@ -21,22 +24,39 @@ final class AcousticHudStore {
     var config: AcousticConfig {
         didSet {
             let updated = config
-            dspQueue.async { [stateMachine] in
-                stateMachine.config = updated
+            stateMachine.config = updated
+            onsetGate.config = updated
+            dspStateLock.withLock { state in
+                state.config = updated
+            }
+            if oldValue.enableNoiseProfile != updated.enableNoiseProfile
+                || oldValue.noiseSuppressionStrength != updated.noiseSuppressionStrength {
+                rebuildAllSlotTemplates()
+            }
+            if oldValue.showHudSnr != updated.showHudSnr && !hudState.isDetected {
+                renderIdleNow(forceFull: false)
             }
         }
     }
 
-    /// Stage 0 supports up to 2 sound slots.
+    /// Stage 0/1 supports up to 2 sound slots.
     private(set) var slots: [SoundSlot]
     private(set) var selectedInputSource: AudioInputSourceKind
     private(set) var isMonitoring = false
     private(set) var hudState: AcousticHudState = .idle
     private(set) var inputRms: Float = 0
+    private(set) var currentSnrDb: Float = 0
+    private(set) var isOnsetGateOpen: Bool = false
     private(set) var liveScoresBySlotId: [UUID: Float] = [:]
+    /// Short-term peak similarity per slot (held for 3 seconds) so users can read peak match scores easily.
+    private(set) var peakScoresBySlotId: [UUID: Float] = [:]
+    private var peakScoreTimestampBySlotId: [UUID: Date] = [:]
     private(set) var detectionLogs: [DetectionEvent] = []
     private(set) var recordingSlotId: UUID?
     private(set) var recordingProgress: Double = 0
+    private(set) var noiseProfile: NoiseProfile?
+    private(set) var isCalibratingNoise = false
+    private(set) var noiseCalibrationProgress: Double = 0
     private(set) var statusMessage: String = "音声監視を開始して音を登録してください"
     private(set) var lastErrorMessage: String?
 
@@ -52,29 +72,42 @@ final class AcousticHudStore {
         }
     }
 
+    /// Convenience binding for quick Stage 0 fallback (disables both NoiseProfile and OnsetGate).
+    var isStage1Enabled: Bool {
+        config.enableNoiseProfile || config.enableOnsetGate
+    }
+
     // Audio sources
     private let saberaMicSource: SaberaMicAudioSource
     private let iPhoneMicSource = IPhoneMicAudioSource()
     private let simulatedSource = SimulatedAudioSource()
+    private let speakerPlayer = TestToneSpeakerPlayer()
     private var activeSource: AudioFrameSource?
 
-    // Real-time DSP & matching components (run off MainActor)
+    // Real-time DSP & matching components (thread-safe, run off MainActor)
     private let ringBuffer = RingBuffer<Float>(capacity: 32_768, repeating: 0)
     private let extractor: FeatureExtractor
+    private let onsetGate: OnsetGate
     private let matcher: any SoundMatcher
     private let stateMachine: DetectionStateMachine
     private let dspQueue = DispatchQueue(label: "com.sabera.acoustic.dsp", qos: .userInitiated)
-    private let dspStateLock = OSAllocatedUnfairLock(initialState: DspSharedState())
+    private let dspStateLock: OSAllocatedUnfairLock<DspSharedState>
 
     private var dspLoopTask: Task<Void, Never>?
     private var hudTickTask: Task<Void, Never>?
 
     private struct DspSharedState: Sendable {
+        var config: AcousticConfig
         var slots: [SoundSlot] = []
+        var noiseProfile: NoiseProfile?
         var isRecording = false
         var recordingSlotId: UUID?
-        var recordingTargetSamples = 16_000
+        var recordingTargetSamples = 32_000
         var recordedSamples: [Float] = []
+        var isCalibratingNoise = false
+        var calibrationTargetFrames = 125
+        var calibrationRawFrames: [[Float]] = []
+        var calibrationRmsValues: [Float] = []
     }
 
     init(
@@ -91,12 +124,14 @@ final class AcousticHudStore {
             hopSize: config.hopSize,
             bandCount: config.bandCount
         )
+        self.onsetGate = OnsetGate(config: config)
         self.matcher = matcher
         self.stateMachine = DetectionStateMachine(config: config)
+        self.dspStateLock = OSAllocatedUnfairLock(initialState: DspSharedState(config: config))
 
         let defaultSlots = [
-            SoundSlot(label: "TIMER", iconKind: .circle),
-            SoundSlot(label: "CHIME", iconKind: .doubleFrame)
+            SoundSlot(label: "DOORBELL", iconKind: .doubleFrame),
+            SoundSlot(label: "NOTIFY", iconKind: .circle)
         ]
         self.slots = defaultSlots
 
@@ -115,7 +150,7 @@ final class AcousticHudStore {
         syncSlotsToDsp()
         bindSaberaCallbacks()
         startHudTickLoop()
-        hudRenderer.renderIdle(registeredSlotCount: registeredSlotCount, rmsLevel: 0, forceFull: true)
+        renderIdleNow(forceFull: true)
     }
 
     var registeredSlotCount: Int {
@@ -123,6 +158,9 @@ final class AcousticHudStore {
     }
 
     var stateBadgeText: String {
+        if isCalibratingNoise {
+            return "CAL"
+        }
         if recordingSlotId != nil {
             return "REC"
         }
@@ -132,6 +170,11 @@ final class AcousticHudStore {
         case .detected(let event):
             return "MATCH: \(event.label)"
         }
+    }
+
+    private var activeHudSnrDb: Float? {
+        guard config.showHudSnr, isMonitoring else { return nil }
+        return currentSnrDb
     }
 
     // MARK: - SABERA Callbacks
@@ -148,7 +191,6 @@ final class AcousticHudStore {
             if connected {
                 self.selectInputSource(.saberaMic, restartIfMonitoring: true)
                 self.forceRefreshHud()
-                // Re-send once after BLE GATT services settle on initial connect/reconnect
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(600))
                     guard let self, self.sabera.isConnected else { return }
@@ -164,15 +206,72 @@ final class AcousticHudStore {
     func forceRefreshHud() {
         switch hudState {
         case .idle:
-            hudRenderer.renderIdle(
-                registeredSlotCount: registeredSlotCount,
-                rmsLevel: inputRms,
-                forceFull: true
-            )
+            renderIdleNow(forceFull: true)
         case .detected(let event):
             hudRenderer.renderDetected(event: event)
         }
         sabera.appendLog("HUD refreshed -> \(stateBadgeText)")
+    }
+
+    private func renderIdleNow(forceFull: Bool) {
+        hudRenderer.renderIdle(
+            registeredSlotCount: registeredSlotCount,
+            rmsLevel: inputRms,
+            snrDb: activeHudSnrDb,
+            forceFull: forceFull
+        )
+    }
+
+    // MARK: - Stage 1 Noise Calibration & Fallback Toggle
+
+    /// Switches Stage 1 features on or off together for rapid live-demo fallback to Stage 0.
+    func setStage1Mode(enabled: Bool) {
+        var updated = config
+        updated.enableNoiseProfile = enabled
+        updated.enableOnsetGate = enabled
+        config = updated
+        sabera.appendLog(enabled ? "Stage 1 mode ON" : "Fallback to Stage 0 mode")
+    }
+
+    /// Captures ambient background audio for `config.noiseCalibrationSeconds` and builds a `NoiseProfile`.
+    func startNoiseCalibration() {
+        guard recordingSlotId == nil, !isCalibratingNoise else { return }
+
+        if !isMonitoring {
+            startMonitoring()
+            guard isMonitoring else { return }
+        }
+
+        let framesPerSecond = config.sampleRate / Double(config.hopSize)
+        let targetFrames = max(16, Int(round(config.noiseCalibrationSeconds * framesPerSecond)))
+
+        isCalibratingNoise = true
+        noiseCalibrationProgress = 0
+        statusMessage = String(format: "ノイズ床計測中 (%.1f秒)... 静かにしてください", config.noiseCalibrationSeconds)
+
+        dspStateLock.withLock { state in
+            state.isCalibratingNoise = true
+            state.calibrationTargetFrames = targetFrames
+            state.calibrationRawFrames.removeAll(keepingCapacity: true)
+            state.calibrationRmsValues.removeAll(keepingCapacity: true)
+            state.calibrationRawFrames.reserveCapacity(targetFrames + 8)
+            state.calibrationRmsValues.reserveCapacity(targetFrames + 8)
+        }
+
+        hudRenderer.renderCalibratingNoise(progress: 0)
+        sabera.appendLog("Noise calibration started (\(targetFrames) frames)")
+    }
+
+    func clearNoiseProfile() {
+        cancelNoiseCalibration()
+        noiseProfile = nil
+        dspStateLock.withLock { state in
+            state.noiseProfile = nil
+        }
+        onsetGate.reset()
+        rebuildAllSlotTemplates()
+        statusMessage = "ノイズ床をクリアしました"
+        sabera.appendLog("Noise profile cleared")
     }
 
     // MARK: - Monitoring Lifecycle
@@ -209,6 +308,7 @@ final class AcousticHudStore {
         }
 
         ringBuffer.reset()
+        onsetGate.reset()
 
         let source: AudioFrameSource
         switch selectedInputSource {
@@ -232,7 +332,7 @@ final class AcousticHudStore {
             statusMessage = "監視中 (\(selectedInputSource.rawValue))"
             sabera.appendLog("Acoustic monitor ON (\(selectedInputSource.rawValue))")
             startDspProcessingLoop()
-            hudRenderer.renderIdle(registeredSlotCount: registeredSlotCount, rmsLevel: 0, forceFull: true)
+            renderIdleNow(forceFull: true)
         } catch {
             source.onSamples = nil
             lastErrorMessage = error.localizedDescription
@@ -243,6 +343,7 @@ final class AcousticHudStore {
 
     func stopMonitoring() {
         cancelRecording()
+        cancelNoiseCalibration()
         dspLoopTask?.cancel()
         dspLoopTask = nil
 
@@ -251,9 +352,14 @@ final class AcousticHudStore {
         activeSource = nil
         isMonitoring = false
         inputRms = 0
+        currentSnrDb = 0
+        isOnsetGateOpen = false
         liveScoresBySlotId = [:]
+        peakScoresBySlotId = [:]
+        peakScoreTimestampBySlotId = [:]
         statusMessage = "監視停止中"
         sabera.appendLog("Acoustic monitor OFF")
+        renderIdleNow(forceFull: true)
     }
 
     // MARK: - Slot Management & Enrollment
@@ -273,17 +379,20 @@ final class AcousticHudStore {
     func clearSlot(slotId: UUID) {
         guard let idx = slots.firstIndex(where: { $0.id == slotId }) else { return }
         slots[idx].templateFrames = []
+        slots[idx].rawTemplateFrames = []
         liveScoresBySlotId[slotId] = 0
+        peakScoresBySlotId[slotId] = 0
+        peakScoreTimestampBySlotId[slotId] = nil
         syncSlotsToDsp()
         sabera.appendLog("Cleared slot: \(slots[idx].label)")
         if !hudState.isDetected {
-            hudRenderer.renderIdle(registeredSlotCount: registeredSlotCount, rmsLevel: inputRms, forceFull: true)
+            renderIdleNow(forceFull: true)
         }
     }
 
     /// Starts a `config.recordDurationSeconds` recording into the specified slot using the currently active audio source.
     func startRecording(slotId: UUID) {
-        guard let slot = slots.first(where: { $0.id == slotId }) else { return }
+        guard !isCalibratingNoise, let slot = slots.first(where: { $0.id == slotId }) else { return }
 
         if !isMonitoring {
             startMonitoring()
@@ -312,7 +421,7 @@ final class AcousticHudStore {
     /// and immediately enrolls it into the given slot via the real DSP pipeline.
     func recordSimulatedPreset(_ preset: SimulatedSoundPreset, into slotId: UUID) {
         guard let idx = slots.firstIndex(where: { $0.id == slotId }) else { return }
-        if slots[idx].label.isEmpty || slots[idx].label == "TIMER" || slots[idx].label == "CHIME" {
+        if slots[idx].label.isEmpty || slots[idx].label == "DOORBELL" || slots[idx].label == "NOTIFY" || slots[idx].label == "TIMER" || slots[idx].label == "CHIME" {
             slots[idx].label = preset.suggestedLabel
         }
         slots[idx].iconKind = preset.suggestedIcon
@@ -325,12 +434,10 @@ final class AcousticHudStore {
             startMonitoring()
         }
         startRecording(slotId: slotId)
-        // Keep the preset at its native 1.0 s length: presets stretch with duration, and `playSimulatedSound`
-        // plays them at 0.9 s, so a longer enrollment tone would no longer match the test playback.
         simulatedSource.trigger(preset: preset, durationSeconds: 1.0)
     }
 
-    /// Plays a synthesized test sound through `SimulatedAudioSource` to test live detection end-to-end.
+    /// Plays a synthesized test sound through `SimulatedAudioSource` (internal mock pipeline).
     func playSimulatedSound(_ preset: SimulatedSoundPreset) {
         if selectedInputSource != .simulator {
             selectInputSource(.simulator, restartIfMonitoring: true)
@@ -338,9 +445,27 @@ final class AcousticHudStore {
         if !isMonitoring {
             startMonitoring()
         }
-        simulatedSource.trigger(preset: preset, durationSeconds: 0.9, extraNoise: 0.015)
-        statusMessage = "テスト音再生中: \(preset.rawValue)"
+        simulatedSource.trigger(preset: preset, durationSeconds: 1.0, extraNoise: 0.015)
+        statusMessage = "内部シミュレート再生: \(preset.rawValue)"
         sabera.appendLog("Simulated play: \(preset.rawValue)")
+    }
+
+    /// Plays a real audible test tone from the iPhone speaker without changing the active mic source,
+    /// so SABERA's real microphone can pick it up over the air.
+    func playSpeakerTestSound(_ preset: SimulatedSoundPreset) {
+        do {
+            try speakerPlayer.play(
+                preset: preset,
+                durationSeconds: 1.0,
+                keepMicSessionActive: selectedInputSource == .iPhoneMic && isMonitoring
+            )
+            lastErrorMessage = nil
+            statusMessage = "スピーカー再生中: \(preset.rawValue)"
+            sabera.appendLog("Speaker play: \(preset.rawValue)")
+        } catch {
+            lastErrorMessage = "スピーカー再生に失敗しました: \(error.localizedDescription)"
+            sabera.appendLog("Speaker play error: \(error.localizedDescription)")
+        }
     }
 
     func dismissDetectedAlert() {
@@ -351,11 +476,7 @@ final class AcousticHudStore {
                 self.hudState = transition.state
                 if transition.stateChanged {
                     self.statusMessage = "アラートを確認消去しました"
-                    self.hudRenderer.renderIdle(
-                        registeredSlotCount: self.registeredSlotCount,
-                        rmsLevel: self.inputRms,
-                        forceFull: true
-                    )
+                    self.renderIdleNow(forceFull: true)
                 }
             }
         }
@@ -374,6 +495,7 @@ final class AcousticHudStore {
         let hopSize = config.hopSize
         let buffer = ringBuffer
         let extractor = extractor
+        let onsetGate = onsetGate
         let matcher = matcher
         let stateMachine = stateMachine
         let sharedLock = dspStateLock
@@ -384,6 +506,8 @@ final class AcousticHudStore {
             hopChunk.reserveCapacity(hopSize)
             var recentFrames: [[Float]] = []
             recentFrames.reserveCapacity(120)
+            var recentRms: [Float] = []
+            recentRms.reserveCapacity(120)
             var lastUiEmit = Date.distantPast
 
             while !Task.isCancelled {
@@ -397,10 +521,11 @@ final class AcousticHudStore {
                 rollingSamples.replaceSubrange((fftSize - hopSize)..<fftSize, with: hopChunk)
 
                 let frameRms = FeatureExtractor.computeRms(rollingSamples)
+                let rawBands = extractor.extractRawLogBands(from: rollingSamples[...])
 
-                // Check recording state
+                // 1. Check slot enrollment recording state
                 let capturedHop = hopChunk
-                let recordingResult: (completedSlotId: UUID, samples: [Float])? = sharedLock.withLock { state in
+                let recordingResult: (completedSlotId: UUID, samples: [Float], profile: NoiseProfile?, cfg: AcousticConfig)? = sharedLock.withLock { state in
                     guard state.isRecording, let targetSlotId = state.recordingSlotId else {
                         return nil
                     }
@@ -410,31 +535,39 @@ final class AcousticHudStore {
                         state.isRecording = false
                         state.recordingSlotId = nil
                         state.recordedSamples.removeAll(keepingCapacity: true)
-                        return (targetSlotId, captured)
+                        return (targetSlotId, captured, state.noiseProfile, state.config)
                     }
                     return nil
                 }
 
                 if let completed = recordingResult {
-                    let template = Self.extractTrimmedTemplate(
+                    let rawTemplate = Self.extractTrimmedRawTemplate(
                         from: completed.samples,
                         extractor: extractor
                     )
+                    let activeProfile = completed.cfg.enableNoiseProfile ? completed.profile : nil
+                    let normalizedTemplate = Self.buildNormalizedTemplate(
+                        rawFrames: rawTemplate,
+                        noiseProfile: activeProfile,
+                        strength: completed.cfg.noiseSuppressionStrength
+                    )
                     await MainActor.run { [weak self] in
-                        self?.finishRecording(slotId: completed.completedSlotId, templateFrames: template)
+                        self?.finishRecording(
+                            slotId: completed.completedSlotId,
+                            rawFrames: rawTemplate,
+                            templateFrames: normalizedTemplate
+                        )
                     }
                     recentFrames.removeAll(keepingCapacity: true)
+                    recentRms.removeAll(keepingCapacity: true)
                     continue
                 }
 
-                // If still recording, update progress smoothly and skip matching
-                let activeRecordingProgress: (UUID, Double)? = sharedLock.withLock { state in
-                    guard state.isRecording, let sid = state.recordingSlotId, state.recordingTargetSamples > 0 else {
-                        return nil
-                    }
-                    return (sid, min(1.0, Double(state.recordedSamples.count) / Double(state.recordingTargetSamples)))
+                let activeRecordingProgress: Double? = sharedLock.withLock { state in
+                    guard state.isRecording, state.recordingTargetSamples > 0 else { return nil }
+                    return min(1.0, Double(state.recordedSamples.count) / Double(state.recordingTargetSamples))
                 }
-                if let (_, progress) = activeRecordingProgress {
+                if let progress = activeRecordingProgress {
                     let now = Date()
                     if now.timeIntervalSince(lastUiEmit) >= 0.08 {
                         lastUiEmit = now
@@ -447,30 +580,109 @@ final class AcousticHudStore {
                     continue
                 }
 
-                // Live feature extraction + sliding-window matching
-                let featureVector = extractor.extractFrame(from: rollingSamples[...])
-                recentFrames.append(featureVector)
+                // 2. Check Stage 1 noise-floor calibration state
+                let calibrationResult: (completed: NoiseProfile?, progress: Double)? = sharedLock.withLock { state in
+                    guard state.isCalibratingNoise else { return nil }
+                    state.calibrationRawFrames.append(rawBands)
+                    state.calibrationRmsValues.append(frameRms)
+                    let progress = min(1.0, Double(state.calibrationRawFrames.count) / Double(max(1, state.calibrationTargetFrames)))
+                    if state.calibrationRawFrames.count >= state.calibrationTargetFrames {
+                        let profile = NoiseProfile.estimate(
+                            rawLogFrames: state.calibrationRawFrames,
+                            frameRmsValues: state.calibrationRmsValues
+                        )
+                        state.isCalibratingNoise = false
+                        state.calibrationRawFrames.removeAll(keepingCapacity: true)
+                        state.calibrationRmsValues.removeAll(keepingCapacity: true)
+                        state.noiseProfile = profile
+                        return (profile, 1.0)
+                    }
+                    return (nil, progress)
+                }
 
-                let currentSlots = sharedLock.withLock { $0.slots }
+                if let cal = calibrationResult {
+                    if let profile = cal.completed {
+                        recentFrames.removeAll(keepingCapacity: true)
+                        recentRms.removeAll(keepingCapacity: true)
+                        onsetGate.reset()
+                        await MainActor.run { [weak self] in
+                            self?.finishNoiseCalibration(profile: profile)
+                        }
+                    } else {
+                        let now = Date()
+                        if now.timeIntervalSince(lastUiEmit) >= 0.08 {
+                            lastUiEmit = now
+                            let progress = cal.progress
+                            await MainActor.run { [weak self] in
+                                guard let self else { return }
+                                self.inputRms = frameRms
+                                self.noiseCalibrationProgress = progress
+                            }
+                        }
+                    }
+                    continue
+                }
+
+                // 3. Stage 1 NoiseProfile compensation + OnsetGate + Matching
+                let (currentCfg, currentSlots, storedProfile) = sharedLock.withLock {
+                    ($0.config, $0.slots, $0.noiseProfile)
+                }
+                let activeProfile = currentCfg.enableNoiseProfile ? storedProfile : nil
+                let now = Date()
+
+                let gateDecision = onsetGate.evaluate(
+                    rms: frameRms,
+                    rawLogBands: rawBands,
+                    noiseProfile: storedProfile,
+                    now: now
+                )
+
+                let featureVector: [Float]
+                if let activeProfile {
+                    featureVector = activeProfile.normalize(
+                        rawLogBands: rawBands,
+                        strength: currentCfg.noiseSuppressionStrength
+                    )
+                } else {
+                    featureVector = FeatureExtractor.normalizeBands(rawBands)
+                }
+
+                // Always keep rolling feature & RMS history fresh so onset edges have full pre-context
+                recentFrames.append(featureVector)
+                recentRms.append(frameRms)
                 let maxTemplateLen = currentSlots.map(\.templateFrames.count).max() ?? 32
                 let maxHistory = max(48, maxTemplateLen + 14)
                 if recentFrames.count > maxHistory {
-                    recentFrames.removeFirst(recentFrames.count - maxHistory)
+                    let dropCount = recentFrames.count - maxHistory
+                    recentFrames.removeFirst(dropCount)
+                    recentRms.removeFirst(min(dropCount, recentRms.count))
                 }
 
-                let matchResult = matcher.match(recentFrames: recentFrames, slots: currentSlots)
+                let matchResult: MatchResult?
+                if gateDecision.isOpen {
+                    matchResult = matcher.match(recentFrames: recentFrames, slots: currentSlots)
+                } else {
+                    matchResult = nil
+                }
+
+                // Use the peak RMS across the matched window rather than only the final decaying hop,
+                // because sliding-window similarity peaks right as a chime finishes decaying.
+                let windowSpan = min(recentRms.count, max(8, matchResult?.bestSlot.templateFrames.count ?? 16) + 12)
+                let windowPeakRms = recentRms.suffix(windowSpan).max() ?? frameRms
+
                 let transition = stateMachine.evaluate(
                     matchResult: matchResult,
-                    inputRms: frameRms,
-                    now: Date()
+                    inputRms: windowPeakRms,
+                    now: now
                 )
 
-                let now = Date()
                 let shouldEmitUi = transition.stateChanged || now.timeIntervalSince(lastUiEmit) >= 0.07
                 if shouldEmitUi {
                     lastUiEmit = now
                     let snapshot = DspTelemetrySnapshot(
                         rms: frameRms,
+                        snrDb: gateDecision.snrDb,
+                        isOnsetGateOpen: gateDecision.isOpen,
                         scoresBySlotId: matchResult?.scoresBySlotId ?? [:],
                         transition: transition
                     )
@@ -492,11 +704,7 @@ final class AcousticHudStore {
                     let transition = self.stateMachine.tick(now: Date())
                     if transition.stateChanged {
                         self.hudState = transition.state
-                        self.hudRenderer.renderIdle(
-                            registeredSlotCount: self.registeredSlotCount,
-                            rmsLevel: self.inputRms,
-                            forceFull: true
-                        )
+                        self.renderIdleNow(forceFull: true)
                     }
                 }
             }
@@ -505,8 +713,22 @@ final class AcousticHudStore {
 
     private func applyDspSnapshot(_ snapshot: DspTelemetrySnapshot) {
         inputRms = snapshot.rms
+        currentSnrDb = snapshot.snrDb
+        isOnsetGateOpen = snapshot.isOnsetGateOpen
         liveScoresBySlotId = snapshot.scoresBySlotId
         hudState = snapshot.transition.state
+
+        // Track 3-second rolling peak score per slot for easy live tuning
+        let now = Date()
+        for slot in slots {
+            let current = snapshot.scoresBySlotId[slot.id] ?? 0
+            let prevPeak = peakScoresBySlotId[slot.id] ?? 0
+            let prevTime = peakScoreTimestampBySlotId[slot.id] ?? .distantPast
+            if current >= prevPeak || now.timeIntervalSince(prevTime) >= 3.0 {
+                peakScoresBySlotId[slot.id] = current
+                peakScoreTimestampBySlotId[slot.id] = now
+            }
+        }
 
         if let triggered = snapshot.transition.triggeredEvent {
             detectionLogs.insert(triggered, at: 0)
@@ -519,21 +741,13 @@ final class AcousticHudStore {
             hudRenderer.renderDetected(event: triggered)
         } else if snapshot.transition.stateChanged && !snapshot.transition.state.isDetected {
             statusMessage = "監視中 (\(selectedInputSource.rawValue))"
-            hudRenderer.renderIdle(
-                registeredSlotCount: registeredSlotCount,
-                rmsLevel: snapshot.rms,
-                forceFull: true
-            )
-        } else if !hudState.isDetected && recordingSlotId == nil {
-            hudRenderer.renderIdle(
-                registeredSlotCount: registeredSlotCount,
-                rmsLevel: snapshot.rms,
-                forceFull: false
-            )
+            renderIdleNow(forceFull: true)
+        } else if !hudState.isDetected && recordingSlotId == nil && !isCalibratingNoise {
+            renderIdleNow(forceFull: false)
         }
     }
 
-    private func finishRecording(slotId: UUID, templateFrames: [[Float]]) {
+    private func finishRecording(slotId: UUID, rawFrames: [[Float]], templateFrames: [[Float]]) {
         recordingSlotId = nil
         recordingProgress = 0
 
@@ -542,16 +756,28 @@ final class AcousticHudStore {
         guard templateFrames.count >= 4 else {
             lastErrorMessage = "録音された音が小さすぎるため登録できませんでした。もう一度お試しください。"
             statusMessage = "録音失敗（音量不足）"
-            hudRenderer.renderIdle(registeredSlotCount: registeredSlotCount, rmsLevel: inputRms, forceFull: true)
+            renderIdleNow(forceFull: true)
             return
         }
 
+        slots[idx].rawTemplateFrames = rawFrames
         slots[idx].templateFrames = templateFrames
         syncSlotsToDsp()
         lastErrorMessage = nil
         statusMessage = "登録完了: \(slots[idx].label) (\(templateFrames.count) frames)"
         sabera.appendLog("Enrolled \(slots[idx].label) (\(templateFrames.count) frames)")
-        hudRenderer.renderIdle(registeredSlotCount: registeredSlotCount, rmsLevel: inputRms, forceFull: true)
+        renderIdleNow(forceFull: true)
+    }
+
+    private func finishNoiseCalibration(profile: NoiseProfile) {
+        isCalibratingNoise = false
+        noiseCalibrationProgress = 0
+        noiseProfile = profile
+        rebuildAllSlotTemplates()
+        let floorText = String(format: "%.4f", profile.rmsFloor)
+        statusMessage = "ノイズ床計測完了 (RMS床: \(floorText))"
+        sabera.appendLog("Noise floor calibrated (RMS \(floorText), \(profile.frameCount)f)")
+        renderIdleNow(forceFull: true)
     }
 
     private func cancelRecording() {
@@ -564,6 +790,37 @@ final class AcousticHudStore {
         }
     }
 
+    private func cancelNoiseCalibration() {
+        isCalibratingNoise = false
+        noiseCalibrationProgress = 0
+        dspStateLock.withLock { state in
+            state.isCalibratingNoise = false
+            state.calibrationRawFrames.removeAll(keepingCapacity: true)
+            state.calibrationRmsValues.removeAll(keepingCapacity: true)
+        }
+    }
+
+    /// Re-normalizes all enrolled slots from their stored raw frames so toggling or re-calibrating
+    /// the Stage 1 noise profile never requires the user to re-record sounds.
+    private func rebuildAllSlotTemplates() {
+        let activeProfile = config.enableNoiseProfile ? noiseProfile : nil
+        let strength = config.noiseSuppressionStrength
+        var changed = false
+
+        for idx in slots.indices {
+            guard !slots[idx].rawTemplateFrames.isEmpty else { continue }
+            slots[idx].templateFrames = Self.buildNormalizedTemplate(
+                rawFrames: slots[idx].rawTemplateFrames,
+                noiseProfile: activeProfile,
+                strength: strength
+            )
+            changed = true
+        }
+        if changed {
+            syncSlotsToDsp()
+        }
+    }
+
     private func syncSlotsToDsp() {
         let snapshot = slots
         dspStateLock.withLock { state in
@@ -571,9 +828,8 @@ final class AcousticHudStore {
         }
     }
 
-    /// Extracts feature frames from a recorded sample clip and trims leading/trailing near-silence
-    /// so the template focuses tightly on the target acoustic signature.
-    nonisolated static func extractTrimmedTemplate(
+    /// Extracts raw 24-band log-energy frames from a recorded clip and trims leading/trailing near-silence.
+    nonisolated static func extractTrimmedRawTemplate(
         from samples: [Float],
         extractor: FeatureExtractor
     ) -> [[Float]] {
@@ -581,13 +837,13 @@ final class AcousticHudStore {
         let hopSize = extractor.hopSize
         guard samples.count >= fftSize else { return [] }
 
-        var frameEntries: [(rms: Float, features: [Float])] = []
+        var frameEntries: [(rms: Float, rawBands: [Float])] = []
         var start = 0
         while start + fftSize <= samples.count {
             let slice = samples[start..<(start + fftSize)]
             let rms = FeatureExtractor.computeRms(Array(slice))
-            let feat = extractor.extractFrame(from: slice)
-            frameEntries.append((rms, feat))
+            let raw = extractor.extractRawLogBands(from: slice)
+            frameEntries.append((rms, raw))
             start += hopSize
         }
 
@@ -595,18 +851,31 @@ final class AcousticHudStore {
             return []
         }
 
-        // Keep frames around the energetic core (>= 18% of clip peak RMS)
-        let activeThreshold = peakRms * 0.18
+        let activeThreshold = peakRms * 0.28
         if let firstActive = frameEntries.firstIndex(where: { $0.rms >= activeThreshold }),
            let lastActive = frameEntries.lastIndex(where: { $0.rms >= activeThreshold }) {
             let trimStart = max(0, firstActive - 1)
             let trimEnd = min(frameEntries.count - 1, lastActive + 1)
-            let trimmed = frameEntries[trimStart...trimEnd].map(\.features)
+            let trimmed = frameEntries[trimStart...trimEnd].map(\.rawBands)
             if trimmed.count >= 6 {
-                return Array(trimmed.prefix(48))
+                return Array(trimmed.prefix(40))
             }
         }
 
-        return Array(frameEntries.map(\.features).prefix(48))
+        return Array(frameEntries.map(\.rawBands).prefix(40))
+    }
+
+    nonisolated static func buildNormalizedTemplate(
+        rawFrames: [[Float]],
+        noiseProfile: NoiseProfile?,
+        strength: Float
+    ) -> [[Float]] {
+        rawFrames.map { raw in
+            if let noiseProfile {
+                return noiseProfile.normalize(rawLogBands: raw, strength: strength)
+            } else {
+                return FeatureExtractor.normalizeBands(raw)
+            }
+        }
     }
 }

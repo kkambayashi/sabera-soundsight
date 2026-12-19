@@ -1,16 +1,17 @@
 import Accelerate
 import Foundation
 
-/// Stage 0 template matcher using sliding-window average cosine similarity.
+/// Stage 0/1 template matcher using sliding-window weighted cosine similarity.
 /// Compares the tail of `recentFrames` against each registered positive `SoundSlot`
-/// across small alignment offsets and returns the highest-scoring slot.
+/// across alignment offsets and weights each template frame by its spectral norm so
+/// weak tail/gap frames do not dilute strong tonal peaks.
 struct CosineWindowMatcher: SoundMatcher {
     /// Maximum number of frame offsets scanned backwards from the tail of `recentFrames`.
-    var maxSlideOffsets: Int = 6
+    var maxSlideOffsets: Int = 12
     /// Step size between candidate slide offsets (1 = every frame).
     var slideStep: Int = 1
 
-    init(maxSlideOffsets: Int = 6, slideStep: Int = 1) {
+    init(maxSlideOffsets: Int = 12, slideStep: Int = 1) {
         self.maxSlideOffsets = max(1, maxSlideOffsets)
         self.slideStep = max(1, slideStep)
     }
@@ -42,7 +43,7 @@ struct CosineWindowMatcher: SoundMatcher {
         )
     }
 
-    /// Slides `template` over the tail of `recentFrames` and returns the highest average cosine similarity.
+    /// Slides `template` over the tail of `recentFrames` and returns the highest weighted cosine similarity.
     func bestWindowSimilarity(recentFrames: [[Float]], template: [[Float]]) -> Float {
         let templateLength = template.count
         guard templateLength > 0, recentFrames.count >= templateLength else {
@@ -74,12 +75,29 @@ struct CosineWindowMatcher: SoundMatcher {
         startIndex: Int,
         template: [[Float]]
     ) -> Float {
-        var total: Float = 0
-        let count = template.count
-        for i in 0..<count {
-            total += Self.cosineSimilarity(recentFrames[startIndex + i], template[i])
+        var weightedSum: Float = 0
+        var weightTotal: Float = 0
+
+        for i in 0..<template.count {
+            let tpl = template[i]
+            let tplNorm = Self.l2Norm(tpl)
+            // Skip near-empty template frames (e.g., inter-pulse gaps or quiet tails)
+            guard tplNorm > 1e-4 else { continue }
+
+            let sim = Self.cosineSimilarity(recentFrames[startIndex + i], tpl)
+            weightedSum += sim * tplNorm
+            weightTotal += tplNorm
         }
-        return max(0, min(1, total / Float(count)))
+
+        guard weightTotal > 1e-6 else { return 0 }
+        return max(0, min(1, weightedSum / weightTotal))
+    }
+
+    static func l2Norm(_ v: [Float]) -> Float {
+        guard !v.isEmpty else { return 0 }
+        var sumSq: Float = 0
+        vDSP_dotpr(v, 1, v, 1, &sumSq, vDSP_Length(v.count))
+        return sqrtf(sumSq)
     }
 
     static func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
@@ -94,7 +112,7 @@ struct CosineWindowMatcher: SoundMatcher {
         vDSP_dotpr(b, 1, b, 1, &normB, n)
 
         let denom = sqrtf(normA * normB)
-        guard denom > 1e-8 else { return 0 }
+        guard denom > 1e-6 else { return 0 }
         return max(0, min(1, dot / denom))
     }
 }

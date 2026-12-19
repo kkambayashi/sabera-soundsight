@@ -1,6 +1,6 @@
 import Foundation
 
-/// Renders Stage 0 Acoustic Fingerprint HUD layouts onto SABERA's 576x360 monochrome green canvas.
+/// Renders Stage 0 / Stage 1 Acoustic Fingerprint HUD layouts onto SABERA's 576x360 monochrome green canvas.
 /// Throttles BLE partial updates in Idle mode and keeps all text packets safely under the 190-byte TLV limit.
 @MainActor
 final class GlassesHUDRenderer {
@@ -10,35 +10,55 @@ final class GlassesHUDRenderer {
     var enableIconBitmap = true
 
     private var lastIdleMeterSentAt: Date = .distantPast
+    private var lastIdleSnrSentAt: Date = .distantPast
     private var lastIdleMeterText: String = ""
     private var lastIdleHeaderText: String = ""
+    private var lastIdleSnrText: String = ""
     private var isCurrentlyInIdleMode = false
 
-    /// Minimum interval between partial level-bar updates in Idle mode (BLE bandwidth protection).
+    /// Minimum intervals between partial BLE updates in Idle mode (DESIGN.md spec).
     private let idleMeterMinInterval: TimeInterval = 0.40
+    private let idleSnrMinInterval: TimeInterval = 1.00
 
     init(sabera: SaberaService) {
         self.sabera = sabera
     }
 
-    /// Draws the minimal, unobtrusive Idle HUD:
-    /// - Top-left: `● READY (N)`
-    /// - Bottom-right: mini level bar `[|||||     ]`
-    func renderIdle(registeredSlotCount: Int, rmsLevel: Float, forceFull: Bool = false) {
+    /// Draws the minimal, unobtrusive Idle HUD (center remains clear):
+    /// - Top-left  [id=0]: `* READY (N)`
+    /// - Top-right [id=2]: `SNR +12dB` (Stage 1, updated only on value change >= 1.0s)
+    /// - Bottom-right [id=1]: mini level bar `[|||||   ]` (updated >= 0.4s)
+    func renderIdle(
+        registeredSlotCount: Int,
+        rmsLevel: Float,
+        snrDb: Float? = nil,
+        forceFull: Bool = false
+    ) {
         let header = "* READY (\(registeredSlotCount))"
         let meter = Self.miniLevelBar(rms: rmsLevel)
+        let snrText = snrDb.map { Self.formatSnr($0) } ?? ""
         let now = Date()
 
         if forceFull || !isCurrentlyInIdleMode {
+            pendingIconTask?.cancel()
             isCurrentlyInIdleMode = true
             lastIdleHeaderText = header
             lastIdleMeterText = meter
+            lastIdleSnrText = snrText
             lastIdleMeterSentAt = now
+            lastIdleSnrSentAt = now
 
-            sabera.showCanvas([
+            var elements: [VirtualCanvasItem] = [
                 VirtualCanvasItem(id: 0, x: 16, y: 14, width: 280, height: 44, text: header),
                 VirtualCanvasItem(id: 1, x: 356, y: 304, width: 204, height: 40, text: meter)
-            ], silent: true)
+            ]
+            if !snrText.isEmpty {
+                elements.append(
+                    VirtualCanvasItem(id: 2, x: 352, y: 14, width: 208, height: 44, text: snrText)
+                )
+            }
+            // Total TLV stays ~75 bytes (< 185B single-packet limit)
+            sabera.showCanvas(elements, silent: true)
             return
         }
 
@@ -59,10 +79,20 @@ final class GlassesHUDRenderer {
             )
         }
 
+        if snrText != lastIdleSnrText && (snrText.isEmpty || now.timeIntervalSince(lastIdleSnrSentAt) >= idleSnrMinInterval) {
+            lastIdleSnrText = snrText
+            lastIdleSnrSentAt = now
+            partialUpdates.append(
+                VirtualCanvasItem(id: 2, x: 352, y: 14, width: 208, height: 44, text: snrText)
+            )
+        }
+
         if !partialUpdates.isEmpty {
             sabera.updateCanvasElements(partialUpdates)
         }
     }
+
+    private var pendingIconTask: Task<Void, Never>?
 
     /// Draws the high-visibility Detected HUD:
     /// - Double-line border emphasis (top & bottom)
@@ -70,9 +100,11 @@ final class GlassesHUDRenderer {
     /// - Short label + MATCH gauge & %
     /// - Bottom `[TAP] OK` hint
     func renderDetected(event: DetectionEvent) {
+        pendingIconTask?.cancel()
         isCurrentlyInIdleMode = false
         lastIdleHeaderText = ""
         lastIdleMeterText = ""
+        lastIdleSnrText = ""
 
         let safeLabel = Self.sanitizeLabel(event.label, maxBytes: 24)
         let percent = max(0, min(100, Int(round(event.confidence * 100))))
@@ -93,22 +125,30 @@ final class GlassesHUDRenderer {
         ], silent: true)
 
         if enableIconBitmap {
-            let iconBitmap = Self.renderGeometricIcon(kind: event.iconKind, size: 72)
-            sabera.sendCanvasImage(
-                VirtualCanvasImage(
-                    id: 0,
-                    x: 24,
-                    y: 96,
-                    width: 72,
-                    height: 72,
-                    grayscale: iconBitmap
+            let iconKind = event.iconKind
+            let saberaService = sabera
+            // Slight delay so the text alert renders immediately even while BLE mic streaming is active
+            pendingIconTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(80))
+                guard !Task.isCancelled else { return }
+                let iconBitmap = Self.renderGeometricIcon(kind: iconKind, size: 72)
+                saberaService.sendCanvasImage(
+                    VirtualCanvasImage(
+                        id: 0,
+                        x: 24,
+                        y: 96,
+                        width: 72,
+                        height: 72,
+                        grayscale: iconBitmap
+                    )
                 )
-            )
+            }
         }
     }
 
     /// Draws a temporary recording indicator on the glasses HUD while enrolling a slot.
     func renderRecording(slotLabel: String, progress: Double) {
+        pendingIconTask?.cancel()
         isCurrentlyInIdleMode = false
         let safeLabel = Self.sanitizeLabel(slotLabel, maxBytes: 18)
         let bars = max(0, min(10, Int(round(progress * 10))))
@@ -119,7 +159,25 @@ final class GlassesHUDRenderer {
         ], silent: true)
     }
 
+    /// Draws a temporary noise-floor calibration indicator on the glasses HUD (Stage 1).
+    func renderCalibratingNoise(progress: Double) {
+        pendingIconTask?.cancel()
+        isCurrentlyInIdleMode = false
+        let bars = max(0, min(10, Int(round(progress * 10))))
+        let gauge = "[" + String(repeating: "#", count: bars) + String(repeating: "-", count: 10 - bars) + "]"
+        sabera.showCanvas([
+            VirtualCanvasItem(id: 0, x: 16, y: 24, width: 544, height: 48, text: "[CAL] NOISE FLOOR"),
+            VirtualCanvasItem(id: 1, x: 16, y: 140, width: 544, height: 64, text: "MEASURING \(gauge)")
+        ], silent: true)
+    }
+
     // MARK: - Formatting & Geometric Icon Rasterizer
+
+    static func formatSnr(_ snrDb: Float) -> String {
+        let rounded = Int(round(snrDb))
+        let sign = rounded >= 0 ? "+" : ""
+        return "SNR \(sign)\(rounded)dB"
+    }
 
     static func miniLevelBar(rms: Float) -> String {
         // Map RMS (0.0 ... 0.25) to 0...8 bars
@@ -160,7 +218,6 @@ final class GlassesHUDRenderer {
 
         switch kind {
         case .circle:
-            // Concentric double ring + center dot
             let outerR = Double(size) * 0.44
             let innerR = Double(size) * 0.28
             let dotR = Double(size) * 0.09
@@ -176,7 +233,6 @@ final class GlassesHUDRenderer {
             }
 
         case .triangle:
-            // Alert triangle outline + inner exclamation mark
             let topY = 6
             let bottomY = size - 7
             let halfBase = Double(size - 12) * 0.5
@@ -194,7 +250,6 @@ final class GlassesHUDRenderer {
                     }
                 }
             }
-            // Exclamation stem & dot
             let cx = Int(round(center))
             for y in (size * 36 / 100)...(size * 64 / 100) {
                 for dx in -2...2 { setPixel(cx + dx, y) }
@@ -204,11 +259,9 @@ final class GlassesHUDRenderer {
             }
 
         case .doubleFrame:
-            // High-emphasis nested double square frame
             let m1 = 3
             let m2 = 12
             for i in 0..<size {
-                // Outer frame (thickness 3)
                 if i >= m1 && i < size - m1 {
                     for t in 0..<3 {
                         setPixel(i, m1 + t)
@@ -217,7 +270,6 @@ final class GlassesHUDRenderer {
                         setPixel(size - 1 - m1 - t, i)
                     }
                 }
-                // Inner frame (thickness 2)
                 if i >= m2 && i < size - m2 {
                     for t in 0..<2 {
                         setPixel(i, m2 + t)
@@ -227,7 +279,6 @@ final class GlassesHUDRenderer {
                     }
                 }
             }
-            // Center diamond highlight
             let r = 8
             let c = size / 2
             for dy in -r...r {

@@ -66,12 +66,19 @@ final class FeatureExtractor: @unchecked Sendable {
 
     /// Extracts a single `bandCount`-dimensional mean-centered log-energy feature vector from `fftSize` samples.
     func extractFrame(from samples: ArraySlice<Float>) -> [Float] {
+        let rawBands = extractRawLogBands(from: samples)
+        return Self.normalizeBands(rawBands)
+    }
+
+    /// Extracts un-centered 24-band Mel-spaced log-energy values (`log(max(energy, eps))`).
+    /// Used by Stage 1 `NoiseProfile` and `OnsetGate` before frame-wise mean removal.
+    func extractRawLogBands(from samples: ArraySlice<Float>) -> [Float] {
         guard samples.count == fftSize else {
             var padded = Array(samples.prefix(fftSize))
             if padded.count < fftSize {
                 padded.append(contentsOf: repeatElement(0, count: fftSize - padded.count))
             }
-            return extractFrame(from: padded[...])
+            return extractRawLogBands(from: padded[...])
         }
 
         let halfSize = fftSize / 2
@@ -133,13 +140,18 @@ final class FeatureExtractor: @unchecked Sendable {
             bands[bandIndex] = logf(max(energy, epsilon))
         }
 
-        // 5. Frame-wise mean subtraction to remove overall gain/offset bias for cosine similarity
-        var bandMean: Float = 0
-        vDSP_meanv(bands, 1, &bandMean, vDSP_Length(bandCount))
-        var negBandMean = -bandMean
-        vDSP_vsadd(bands, 1, &negBandMean, &bands, 1, vDSP_Length(bandCount))
-
         return bands
+    }
+
+    /// Removes per-frame mean gain offset so cosine similarity focuses on spectral shape.
+    static func normalizeBands(_ bands: [Float]) -> [Float] {
+        guard !bands.isEmpty else { return [] }
+        var centered = bands
+        var bandMean: Float = 0
+        vDSP_meanv(centered, 1, &bandMean, vDSP_Length(centered.count))
+        var negBandMean = -bandMean
+        vDSP_vsadd(centered, 1, &negBandMean, &centered, 1, vDSP_Length(centered.count))
+        return centered
     }
 
     /// Extracts overlapping frames across an arbitrary sample buffer (used for enrollment templates).

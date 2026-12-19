@@ -38,8 +38,11 @@ struct SoundSlot: Identifiable, Equatable, Codable, Sendable {
     let id: UUID
     var label: String
     var iconKind: SoundIconKind
-    /// Sequence of 24-band log-energy feature vectors captured during enrollment.
+    /// Sequence of 24-band feature vectors used for matching (noise-compensated when Stage 1 NoiseProfile is active).
     var templateFrames: [[Float]]
+    /// Raw 24-band log-energy frames captured during enrollment so templates can be rebuilt
+    /// immediately if the user re-calibrates or toggles the Stage 1 noise profile.
+    var rawTemplateFrames: [[Float]]
     /// Reserved for Stage 2 negative-example suppression.
     var isNegative: Bool
 
@@ -48,12 +51,14 @@ struct SoundSlot: Identifiable, Equatable, Codable, Sendable {
         label: String,
         iconKind: SoundIconKind = .circle,
         templateFrames: [[Float]] = [],
+        rawTemplateFrames: [[Float]] = [],
         isNegative: Bool = false
     ) {
         self.id = id
         self.label = label
         self.iconKind = iconKind
         self.templateFrames = templateFrames
+        self.rawTemplateFrames = rawTemplateFrames
         self.isNegative = isNegative
     }
 
@@ -88,7 +93,7 @@ struct DetectionEvent: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Shared DSP, matching, and state-machine parameters for Stage 0 MVP.
+/// Shared DSP, matching, Stage 1 noise-resilience, and state-machine parameters.
 struct AcousticConfig: Equatable, Codable, Sendable {
     var sampleRate: Double = 16_000
     var fftSize: Int = 512
@@ -98,13 +103,32 @@ struct AcousticConfig: Equatable, Codable, Sendable {
     /// so a longer window only gives the user more time between pressing record and making the sound.
     var recordDurationSeconds: Double = 2.0
     /// Cosine similarity threshold (0.0 ... 1.0).
-    var similarityThreshold: Float = 0.78
+    var similarityThreshold: Float = 0.70
     /// Minimum signal RMS to evaluate matching (prevents silence from matching).
-    var minSignalRms: Float = 0.008
+    var minSignalRms: Float = 0.006
     /// Number of consecutive matching frames required before firing an alert.
-    var consecutiveHits: Int = 3
+    var consecutiveHits: Int = 2
     /// Per-slot cooldown interval to prevent duplicate triggers.
     var cooldownSeconds: TimeInterval = 3.0
     /// How long the detected HUD overlay stays visible before auto-returning to Idle.
     var alertDisplaySeconds: TimeInterval = 3.0
+
+    // MARK: - Stage 1 (Venue Noise Mitigation — toggleable back to Stage 0 behavior)
+
+    /// Applies calibrated per-band noise-floor subtraction before cosine matching.
+    var enableNoiseProfile: Bool = true
+    /// Gates matching to energetic sound onsets (SNR rise / spectral flux) to reject steady background chatter.
+    var enableOnsetGate: Bool = true
+    /// Duration of ambient sampling when calibrating the venue noise floor.
+    var noiseCalibrationSeconds: Double = 2.0
+    /// Per-band log-energy subtraction weight (0.0 ... 1.0).
+    var noiseSuppressionStrength: Float = 0.85
+    /// SNR rise (dB above calibrated RMS floor) required to open the onset gate.
+    var onsetSnrThresholdDb: Float = 4.0
+    /// Positive spectral flux threshold (average log-band rise per hop) assisting crisp onset triggers.
+    var onsetFluxThreshold: Float = 1.2
+    /// How long the onset gate stays open after an onset is detected.
+    var onsetHoldSeconds: TimeInterval = 1.6
+    /// Displays `SNR +XXdB` on the top-right of the glasses Idle HUD.
+    var showHudSnr: Bool = true
 }
