@@ -154,4 +154,18 @@ struct AcousticConfig: Equatable, Codable, Sendable {
     /// learning it would also suppress the real sound (e.g. an accidental double tap on a real doorbell).
     /// Synthetic tests: real doorbell / near-identical chime 0.86-1.00, background-music false alarms <= 0.80.
     var negativeGuardSimilarity: Float = 0.84
+
+    // MARK: - Stage 2 (IMU Motion Suppression — off by default until BLE bandwidth is verified on device)
+
+    /// Suppresses sound detections while the wearer is turning their head or walking (clothes rustle / footsteps / wind).
+    /// Off by default so IMU streaming does not compete with BLE mic bandwidth unless explicitly enabled.
+    var enableMotionSuppression: Bool = false
+    /// Angular velocity magnitude threshold (deg/s) above which the wearer is considered moving.
+    var motionGyroThresholdDps: Float = 90.0
+    /// Acceleration magnitude deviation from 1G (1000 mG) above which impact/walking motion is detected.
+    var motionAccelDeviationMilliG: Float = 350.0
+    /// How long suppression remains active after motion settles (evaluated using IMU `timestampMs`).
+    var motionHoldSeconds: TimeInterval = 0.5
+    /// If no IMU sample arrives within this wall-clock duration, stop suppressing (fail open on BLE drops).
+    var motionStaleTimeoutSeconds: TimeInterval = 0.5
 }

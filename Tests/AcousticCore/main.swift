@@ -507,6 +507,87 @@ do {
     expect(NegativeExampleCapture.templateSimilarity(template, sameSound) == sameSim, "Guard similarity does not depend on argument order")
 }
 
+// MARK: - 9. Stage 2 IMU Motion Suppression (MotionGate & StateMachine Integration)
+
+print("=== 9. Stage 2 IMU Motion Suppression ===")
+do {
+    // Default config must have motion suppression OFF until BLE bandwidth is verified on device
+    expect(AcousticConfig().enableMotionSuppression == false, "Motion suppression is OFF by default")
+
+    var cfg = AcousticConfig()
+    cfg.enableMotionSuppression = true
+    cfg.motionGyroThresholdDps = 90.0
+    cfg.motionAccelDeviationMilliG = 350.0
+    cfg.motionHoldSeconds = 0.5
+    cfg.motionStaleTimeoutSeconds = 0.5
+
+    var gate = MotionGate()
+    let t0 = Date(timeIntervalSince1970: 12_000)
+
+    // 9a: Stationary -> not suppressed
+    let still0 = MotionSample(timestampMs: 1_000, gyroXDps: 3, gyroYDps: -2, gyroZDps: 1, accelXMilliG: 10, accelYMilliG: -20, accelZMilliG: 1000)
+    gate.observe(sample: still0, config: cfg, receivedAt: t0)
+    expect(!gate.isSuppressed(config: cfg, now: t0), "Stationary IMU does not suppress detections")
+
+    // 9b: Large angular velocity -> suppressed
+    let headTurn = MotionSample(timestampMs: 1_100, gyroXDps: 110, gyroYDps: 20, gyroZDps: 0, accelXMilliG: 0, accelYMilliG: 0, accelZMilliG: 1000)
+    gate.observe(sample: headTurn, config: cfg, receivedAt: t0.addingTimeInterval(0.10))
+    expect(gate.isSuppressed(config: cfg, now: t0.addingTimeInterval(0.10)), "Large gyro rotation suppresses detections")
+
+    // 9c: Hold window uses sensor timestampMs (not wall-clock arrival time) and clears after hold expires
+    // Advance wall clock by 0.60 s across two still samples whose timestampMs only moved +200 ms -> still held!
+    let stillHold1 = MotionSample(timestampMs: 1_200, gyroXDps: 1, gyroYDps: 0, gyroZDps: 0, accelXMilliG: 0, accelYMilliG: 0, accelZMilliG: 1000)
+    gate.observe(sample: stillHold1, config: cfg, receivedAt: t0.addingTimeInterval(0.40))
+    expect(gate.isSuppressed(config: cfg, now: t0.addingTimeInterval(0.45)), "Suppression holds during post-motion window (+100ms timestampMs)")
+
+    let stillHold2 = MotionSample(timestampMs: 1_300, gyroXDps: 0, gyroYDps: 0, gyroZDps: 0, accelXMilliG: 0, accelYMilliG: 0, accelZMilliG: 1000)
+    gate.observe(sample: stillHold2, config: cfg, receivedAt: t0.addingTimeInterval(0.70))
+    expect(gate.isSuppressed(config: cfg, now: t0.addingTimeInterval(0.75)), "Hold window relies on timestampMs (+200ms <= 500ms) even when wall-clock since motion exceeded 0.5s")
+
+    let stillCleared = MotionSample(timestampMs: 1_650, gyroXDps: 0, gyroYDps: 0, gyroZDps: 0, accelXMilliG: 0, accelYMilliG: 0, accelZMilliG: 1000)
+    gate.observe(sample: stillCleared, config: cfg, receivedAt: t0.addingTimeInterval(0.80))
+    expect(!gate.isSuppressed(config: cfg, now: t0.addingTimeInterval(0.80)), "Suppression clears once timestampMs advances past holdSeconds (+550ms > 500ms)")
+
+    // 9d: Acceleration deviation from 1G (walking/impact) also suppresses, and stale/dropped IMU fails open
+    let footstep = MotionSample(timestampMs: 2_000, gyroXDps: 5, gyroYDps: 0, gyroZDps: 0, accelXMilliG: 0, accelYMilliG: 0, accelZMilliG: 1450)
+    let tStep = t0.addingTimeInterval(2.0)
+    gate.observe(sample: footstep, config: cfg, receivedAt: tStep)
+    expect(gate.isSuppressed(config: cfg, now: tStep.addingTimeInterval(0.20)), "Large accel deviation from 1G suppresses detections")
+    expect(!gate.isSuppressed(config: cfg, now: tStep.addingTimeInterval(0.60)), "Dropped/stale IMU (> staleTimeoutSeconds) fails open and does not suppress")
+
+    // 9e: Feature OFF has no effect even under violent motion
+    var offCfg = cfg
+    offCfg.enableMotionSuppression = false
+    var offGate = MotionGate()
+    let violent = MotionSample(timestampMs: 3_000, gyroXDps: 300, gyroYDps: 200, gyroZDps: 100, accelXMilliG: 1000, accelYMilliG: 1000, accelZMilliG: 2000)
+    offGate.observe(sample: violent, config: offCfg, receivedAt: t0)
+    expect(!offGate.isSuppressed(config: offCfg, now: t0), "Motion suppression OFF has no effect even during violent motion")
+
+    // 9f: DetectionStateMachine does not fire while motion-suppressed and resets consecutive hit streak
+    var smCfg = AcousticConfig()
+    smCfg.similarityThreshold = 0.70
+    smCfg.minSignalRms = 0.005
+    smCfg.consecutiveHits = 3
+    smCfg.cooldownSeconds = 2.0
+    smCfg.enableNegativeSuppression = false
+    let sm = DetectionStateMachine(config: smCfg)
+    let slot = SoundSlot(label: "DOORBELL", iconKind: .doubleFrame, templateFrames: [[1, 0]])
+    let match = MatchResult(bestSlot: slot, bestScore: 0.92, scoresBySlotId: [slot.id: 0.92])
+
+    // 2 hits accumulated -> then 1 motion-suppressed frame resets streak -> next 2 hits must NOT trigger yet
+    _ = sm.evaluate(matchResult: match, inputRms: 0.05, isMotionSuppressed: false, now: t0)
+    _ = sm.evaluate(matchResult: match, inputRms: 0.05, isMotionSuppressed: false, now: t0.addingTimeInterval(0.02))
+    let rMotion = sm.evaluate(matchResult: match, inputRms: 0.05, isMotionSuppressed: true, now: t0.addingTimeInterval(0.04))
+    expect(rMotion.triggeredEvent == nil && sm.state == .idle, "Motion suppression blocks trigger on the 3rd hit")
+
+    let rAfter1 = sm.evaluate(matchResult: match, inputRms: 0.05, isMotionSuppressed: false, now: t0.addingTimeInterval(0.06))
+    let rAfter2 = sm.evaluate(matchResult: match, inputRms: 0.05, isMotionSuppressed: false, now: t0.addingTimeInterval(0.08))
+    expect(rAfter1.triggeredEvent == nil && rAfter2.triggeredEvent == nil, "Motion suppression reset the consecutive hit streak")
+
+    let rAfter3 = sm.evaluate(matchResult: match, inputRms: 0.05, isMotionSuppressed: false, now: t0.addingTimeInterval(0.10))
+    expect(rAfter3.triggeredEvent?.slotId == slot.id && sm.state.isDetected, "Detection triggers normally once 3 fresh hits occur after motion ends")
+}
+
 print("\nAcousticCore Tests Summary: \(passedCount) passed, \(failedCount) failed")
 if failedCount > 0 {
     exit(1)

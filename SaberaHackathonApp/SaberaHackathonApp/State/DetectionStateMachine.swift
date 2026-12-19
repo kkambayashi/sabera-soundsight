@@ -53,10 +53,16 @@ final class DetectionStateMachine: @unchecked Sendable {
     func evaluate(
         matchResult: MatchResult?,
         inputRms: Float,
+        isMotionSuppressed: Bool = false,
         now: Date = Date()
     ) -> DetectionStateTransition {
         lock.withLock {
-            evaluateLocked(matchResult: matchResult, inputRms: inputRms, now: now)
+            evaluateLocked(
+                matchResult: matchResult,
+                inputRms: inputRms,
+                isMotionSuppressed: isMotionSuppressed,
+                now: now
+            )
         }
     }
 
@@ -159,12 +165,23 @@ final class DetectionStateMachine: @unchecked Sendable {
     private func evaluateLocked(
         matchResult: MatchResult?,
         inputRms: Float,
+        isMotionSuppressed: Bool,
         now: Date
     ) -> DetectionStateTransition {
         let previousState = _state
 
         // 1. Auto-dismiss expired detected alert
         expireAlertIfNeeded(now: now)
+
+        // 1.5. Stage 2 IMU motion suppression: suppress triggers and reset hit streak while moving
+        if isMotionSuppressed {
+            resetStreak()
+            return DetectionStateTransition(
+                state: _state,
+                stateChanged: _state != previousState,
+                triggeredEvent: nil
+            )
+        }
 
         // 2. Check signal presence & similarity threshold
         guard let matchResult,

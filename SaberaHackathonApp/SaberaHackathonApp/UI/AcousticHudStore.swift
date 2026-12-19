@@ -7,6 +7,8 @@ private struct DspTelemetrySnapshot: Sendable {
     let rms: Float
     let snrDb: Float
     let isOnsetGateOpen: Bool
+    let isMotionSuppressed: Bool
+    let micChunksPerSecond: Int
     let rawLogBands: [Float]
     let noiseFloorBands: [Float]?
     let scoresBySlotId: [UUID: Float]
@@ -39,6 +41,9 @@ final class AcousticHudStore {
             if oldValue.showHudSnr != updated.showHudSnr && !hudState.isDetected {
                 renderIdleNow(forceFull: false)
             }
+            if oldValue.enableMotionSuppression != updated.enableMotionSuppression {
+                syncMotionSuppressionImuState(enabled: updated.enableMotionSuppression)
+            }
         }
     }
 
@@ -50,6 +55,10 @@ final class AcousticHudStore {
     private(set) var inputRms: Float = 0
     private(set) var currentSnrDb: Float = 0
     private(set) var isOnsetGateOpen: Bool = false
+    /// True while Stage 2 IMU motion suppression is actively holding off detections.
+    private(set) var isMotionSuppressed: Bool = false
+    /// Audio chunks received per second from the active input source (SABERA mic normal rate: ~50 chunks/s).
+    private(set) var micChunksPerSecond: Int = 0
     /// Uncompensated 24-band log-energy values from the latest telemetry snapshot.
     private(set) var liveBandEnergies: [Float] = []
     /// Calibrated 24-band noise floor snapshot aligned with `liveBandEnergies` (nil when uncalibrated).
@@ -128,6 +137,30 @@ final class AcousticHudStore {
         var lastTriggeredRawFrames: [[Float]] = []
         /// Bumped whenever slot templates are re-normalized, so the DSP loop drops history built the old way.
         var normalizationGeneration = 0
+        /// Stage 2 IMU motion suppression gate updated from MainActor (`onImuSample`) and read by DSP loop.
+        var motionGate = MotionGate()
+        /// Arrival timestamps (CFAbsoluteTime) of recent audio chunks for measuring chunks/sec off MainActor.
+        var micChunkArrivalTimes: [TimeInterval] = []
+
+        mutating func recordMicChunk(at nowSeconds: TimeInterval) {
+            micChunkArrivalTimes.append(nowSeconds)
+            if micChunkArrivalTimes.count > 256 {
+                micChunkArrivalTimes.removeFirst(micChunkArrivalTimes.count - 256)
+            }
+        }
+
+        mutating func micChunksInLastSecond(nowSeconds: TimeInterval) -> Int {
+            let cutoff = nowSeconds - 1.0
+            if let firstValid = micChunkArrivalTimes.firstIndex(where: { $0 >= cutoff }) {
+                if firstValid > 0 {
+                    micChunkArrivalTimes.removeFirst(firstValid)
+                }
+                return micChunkArrivalTimes.count
+            } else {
+                micChunkArrivalTimes.removeAll(keepingCapacity: true)
+                return 0
+            }
+        }
     }
 
     init(
@@ -170,6 +203,10 @@ final class AcousticHudStore {
         )
 
         syncSlotsToDsp()
+        sabera.autoStartImuOnConnect = config.enableMotionSuppression
+        if config.enableMotionSuppression {
+            sabera.startImu()
+        }
         bindSaberaCallbacks()
         startHudTickLoop()
         renderIdleNow(forceFull: true)
@@ -217,6 +254,26 @@ final class AcousticHudStore {
                 break
             }
         }
+        sabera.onImuSample = { [weak self] sample in
+            guard let self else { return }
+            let motionSample = MotionSample(
+                timestampMs: sample.timestampMs,
+                gyroXDps: sample.gyroXDps,
+                gyroYDps: sample.gyroYDps,
+                gyroZDps: sample.gyroZDps,
+                accelXMilliG: sample.accelXMilliG,
+                accelYMilliG: sample.accelYMilliG,
+                accelZMilliG: sample.accelZMilliG
+            )
+            let now = Date()
+            let suppressed = self.dspStateLock.withLock { state -> Bool in
+                state.motionGate.observe(sample: motionSample, config: state.config, receivedAt: now)
+                return state.motionGate.isSuppressed(config: state.config, now: now)
+            }
+            if self.isMotionSuppressed != suppressed {
+                self.isMotionSuppressed = suppressed
+            }
+        }
         sabera.onConnectionChanged = { [weak self] connected in
             guard let self else { return }
             if connected {
@@ -227,9 +284,26 @@ final class AcousticHudStore {
                     guard let self, self.sabera.isConnected else { return }
                     self.forceRefreshHud()
                 }
-            } else if self.selectedInputSource == .saberaMic {
-                self.selectInputSource(.simulator, restartIfMonitoring: self.isMonitoring)
+            } else {
+                self.dspStateLock.withLock { $0.motionGate.reset() }
+                self.isMotionSuppressed = false
+                if self.selectedInputSource == .saberaMic {
+                    self.selectInputSource(.simulator, restartIfMonitoring: self.isMonitoring)
+                }
             }
+        }
+    }
+
+    private func syncMotionSuppressionImuState(enabled: Bool) {
+        sabera.autoStartImuOnConnect = enabled
+        dspStateLock.withLock { $0.motionGate.reset() }
+        if enabled {
+            sabera.startImu()
+            sabera.appendLog("IMU motion suppression ON")
+        } else {
+            sabera.stopImu()
+            isMotionSuppressed = false
+            sabera.appendLog("IMU motion suppression OFF")
         }
     }
 
@@ -366,8 +440,14 @@ final class AcousticHudStore {
         }
 
         let buffer = ringBuffer
+        let sharedLock = dspStateLock
+        sharedLock.withLock { $0.micChunkArrivalTimes.removeAll(keepingCapacity: true) }
         source.onSamples = { samples in
             buffer.write(samples)
+            let arrivalTime = CFAbsoluteTimeGetCurrent()
+            sharedLock.withLock { state in
+                state.recordMicChunk(at: arrivalTime)
+            }
         }
 
         do {
@@ -399,6 +479,8 @@ final class AcousticHudStore {
         inputRms = 0
         currentSnrDb = 0
         isOnsetGateOpen = false
+        micChunksPerSecond = 0
+        dspStateLock.withLock { $0.micChunkArrivalTimes.removeAll(keepingCapacity: true) }
         liveScoresBySlotId = [:]
         peakScoresBySlotId = [:]
         peakScoreTimestampBySlotId = [:]
@@ -843,9 +925,14 @@ final class AcousticHudStore {
                 let windowSpan = min(recentRms.count, max(8, matchResult?.bestSlot.templateFrames.count ?? 16) + 12)
                 let windowPeakRms = recentRms.suffix(windowSpan).max() ?? frameRms
 
+                let isMotionSuppressed = sharedLock.withLock { state in
+                    state.motionGate.isSuppressed(config: currentCfg, now: now)
+                }
+
                 let transition = stateMachine.evaluate(
                     matchResult: matchResult,
                     inputRms: windowPeakRms,
+                    isMotionSuppressed: isMotionSuppressed,
                     now: now
                 )
 
@@ -882,10 +969,16 @@ final class AcousticHudStore {
                 let shouldEmitUi = transition.stateChanged || now.timeIntervalSince(lastUiEmit) >= 0.07
                 if shouldEmitUi {
                     lastUiEmit = now
+                    let nowAbsolute = CFAbsoluteTimeGetCurrent()
+                    let chunksPerSecond = sharedLock.withLock { state in
+                        state.micChunksInLastSecond(nowSeconds: nowAbsolute)
+                    }
                     let snapshot = DspTelemetrySnapshot(
                         rms: frameRms,
                         snrDb: gateDecision.snrDb,
                         isOnsetGateOpen: gateDecision.isOpen,
+                        isMotionSuppressed: isMotionSuppressed,
+                        micChunksPerSecond: chunksPerSecond,
                         rawLogBands: rawBands,
                         noiseFloorBands: storedProfile?.bandFloors,
                         scoresBySlotId: matchResult?.scoresBySlotId ?? [:],
@@ -906,8 +999,23 @@ final class AcousticHudStore {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self else { break }
+                let now = Date()
+                let nowAbsolute = CFAbsoluteTimeGetCurrent()
+                let (suppressed, chunksPerSec) = self.dspStateLock.withLock { state in
+                    (
+                        state.motionGate.isSuppressed(config: state.config, now: now),
+                        state.micChunksInLastSecond(nowSeconds: nowAbsolute)
+                    )
+                }
+                if self.isMotionSuppressed != suppressed {
+                    self.isMotionSuppressed = suppressed
+                }
+                let liveChunks = self.isMonitoring ? chunksPerSec : 0
+                if self.micChunksPerSecond != liveChunks {
+                    self.micChunksPerSecond = liveChunks
+                }
                 if self.hudState.isDetected {
-                    let transition = self.stateMachine.tick(now: Date())
+                    let transition = self.stateMachine.tick(now: now)
                     if transition.stateChanged {
                         self.hudState = transition.state
                         self.renderIdleNow(forceFull: true)
@@ -921,6 +1029,8 @@ final class AcousticHudStore {
         inputRms = snapshot.rms
         currentSnrDb = snapshot.snrDb
         isOnsetGateOpen = snapshot.isOnsetGateOpen
+        isMotionSuppressed = snapshot.isMotionSuppressed
+        micChunksPerSecond = snapshot.micChunksPerSecond
         liveBandEnergies = snapshot.rawLogBands
         liveNoiseFloorBands = snapshot.noiseFloorBands
         liveScoresBySlotId = snapshot.scoresBySlotId

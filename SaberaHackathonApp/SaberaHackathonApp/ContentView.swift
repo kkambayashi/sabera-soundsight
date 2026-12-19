@@ -175,6 +175,12 @@ struct ContentView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Spacer()
+                    Text("受信 \(store.micChunksPerSecond) chunks/s")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(micChunkRateColor)
+                    Text("·")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     Text(String(format: "%.4f", store.inputRms))
                         .font(.caption2.monospaced())
                         .foregroundStyle(store.inputRms >= store.config.minSignalRms ? .green : .secondary)
@@ -185,6 +191,15 @@ struct ContentView: View {
         }
         .padding(12)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var micChunkRateColor: Color {
+        guard store.isMonitoring else { return .secondary }
+        if store.selectedInputSource == .saberaMic {
+            if store.micChunksPerSecond == 0 { return .red }
+            return store.micChunksPerSecond < 40 ? .orange : .green
+        }
+        return store.micChunksPerSecond > 0 ? .green : .orange
     }
 
     // MARK: - 4. Stage 1 Venue Noise Mitigation (NoiseProfile & OnsetGate)
@@ -391,6 +406,38 @@ struct ContentView: View {
                 ))
                 .font(.caption)
             }
+
+            Divider()
+
+            // IMU motion suppression (off by default to verify BLE mic chunk stability on device)
+            HStack(spacing: 8) {
+                Toggle("IMU 動き抑制", isOn: Binding(
+                    get: { store.config.enableMotionSuppression },
+                    set: { store.config.enableMotionSuppression = $0 }
+                ))
+                .font(.caption)
+
+                if store.config.enableMotionSuppression {
+                    Text(store.isMotionSuppressed ? "動き検知中" : "静止")
+                        .font(.caption2.monospaced().bold())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background((store.isMotionSuppressed ? Color.orange : Color.green).opacity(0.2), in: Capsule())
+                        .foregroundStyle(store.isMotionSuppressed ? .orange : .green)
+                }
+            }
+
+            HStack {
+                Text("マイク受信: \(store.micChunksPerSecond) chunks/s")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(micChunkRateColor)
+                Spacer()
+                Text(store.config.enableMotionSuppression ? "動き中は検知を抑制（IMU途絶時は自動解除）" : "BLE帯域確認のため既定OFF")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
 
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -765,6 +812,38 @@ struct ContentView: View {
                             ),
                             in: 0.0...0.20,
                             step: 0.01
+                        )
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("IMU 角速度しきい値 (Stage 2)").font(.caption)
+                            Spacer()
+                            Text(String(format: "%.0f deg/s", store.config.motionGyroThresholdDps)).font(.caption.monospaced())
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(store.config.motionGyroThresholdDps) },
+                                set: { store.config.motionGyroThresholdDps = Float($0) }
+                            ),
+                            in: 30...250,
+                            step: 5
+                        )
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("IMU 動き抑制保持秒数").font(.caption)
+                            Spacer()
+                            Text(String(format: "%.1fs", store.config.motionHoldSeconds)).font(.caption.monospaced())
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { store.config.motionHoldSeconds },
+                                set: { store.config.motionHoldSeconds = $0 }
+                            ),
+                            in: 0.2...1.5,
+                            step: 0.1
                         )
                     }
 
