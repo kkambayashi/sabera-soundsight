@@ -1,5 +1,8 @@
 # SoundSight
 
+[![Core Tests](https://github.com/kkambayashi/sabera-soundsight/actions/workflows/core-tests.yml/badge.svg)](https://github.com/kkambayashi/sabera-soundsight/actions/workflows/core-tests.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 > **音を、目で見る。** — SABERA スマートグラス向け・完全オンデバイス音響通知 HUD
 
 **SoundSight** は、**SABERA 1 DAY HACKATHON（2026-12-19）** で制作した iOS（Swift / SwiftUI / Accelerate）アプリです。  
@@ -21,8 +24,8 @@ SABERA の **右目単眼 HUD**・**耳元マイク**・**テンプルタップ*
 
 ## 主な機能
 
-- **2 秒ワンショット音登録（最大 2 スロット）**
-  - 録音したクリップから無音部分を自動トリミングして特徴量を抽出。通知名とアイコン（インターホン / スマホ通知 / タイマー / 呼びかけ / 汎用波形）を自由に設定可能。
+- **2 秒ワンショット音登録（最大 2 スロット・自動保存）**
+  - 録音したクリップから無音部分を自動トリミングして特徴量を抽出・端末内保存。通知名とアイコン（インターホン / スマホ通知 / タイマー / 呼びかけ / 汎用波形）を自由に設定可能。
 - **完全オンデバイス DSP パイプライン（Accelerate / vDSP）**
   - 16 kHz PCM16 音声を 16 ms ホップ（FFT 512 / 24 メルバンド対数エネルギー）でリアルタイム解析。
 - **にぎやかな会場でも安定するノイズ対策**
@@ -37,6 +40,8 @@ SABERA の **右目単眼 HUD**・**耳元マイク**・**テンプルタップ*
   - **集中モード（通知のときだけ表示）**：待機中はキャンバスを完全クリアして視界 100% 透明に保ち、検知時だけ通知を表示。
 - **3 系統の音声入力 & 仮想 HUD ライブミラー**
   - **SABERA マイク** / **iPhone 本体マイク**（Bluetooth イヤホン装着時でも本体マイク固定）/ **内蔵シミュレータ** を切り替え可能。実機未接続でも 576×360 の 8 階調仮想プレビューで一気通貫に動作確認可能。
+- **初見でも迷わない「通常 / 体験」モード & 使い方ガイド**
+  - ナビゲーションバー中央の **`[ 通常 | 体験 ]`** で、展示・初見向けのワンタップ体験画面と通常画面を切り替え可能。録音前でも「光らせてみる」でグラス通知を即プレビュー可能。
 
 ---
 
@@ -61,24 +66,27 @@ AudioFrameSource (SABERA Mic / iPhone Built-in Mic / Simulated, 16kHz mono Float
 
 ```text
 .
+├── .github/workflows/core-tests.yml        # GitHub Actions CI（macOS コアテスト自動実行）
 ├── SaberaHackathonApp/
 │   ├── SaberaHackathonApp.xcodeproj        # Xcode プロジェクト (SaberaIOS 1.2.1 via SPM)
 │   └── SaberaHackathonApp/
 │       ├── SaberaHackathonApp.swift        # エントリーポイント・SDK 初期化
 │       ├── SaberaService.swift             # BLE 接続・Canvas・IMU・マイク・モック HUD
 │       ├── VirtualGlassesPreview.swift     # 576x360 8 階調ライブミラー
-│       ├── ContentView.swift               # iPhone UI・通知バナー・設定・使い方ガイド
+│       ├── ContentView.swift               # ホーム画面・体験（Demo）モード・通知バナー
 │       ├── Audio/                          # 音声入力 3 系統・RingBuffer・テスト音スピーカー再生
 │       ├── DSP/                            # FeatureExtractor / NoiseProfile / NoiseFloorTracker / OnsetGate / MotionGate
 │       ├── Matcher/                        # SoundMatcher / Cosine / DTW / NegativeExampleCapture
 │       ├── State/                          # DetectionStateMachine
 │       ├── HUD/                            # GlassesHUDRenderer (8 階調ピクトグラム & 通知レイアウト)
-│       ├── UI/                             # AcousticHudStore (DSP ループ & 状態統合)
+│       ├── UI/                             # AcousticHudStore / SettingsSheetView / DeveloperDiagnosticsView / HowToUseView
 │       └── Models/                         # AcousticConfig / SoundSlot / DetectionEvent
 ├── Tests/AcousticCore/main.swift           # コア DSP・照合・状態遷移のユニットテスト (56 件)
 ├── scripts/run-core-tests.sh               # macOS 上でコアテストを実行するスクリプト
-├── DESIGN.md                               # 詳細設計書・デモ構成
-└── SABERA_SDK_CHEATSHEET.md                # Sabera App SDK 1.2.1 Swift API まとめ
+├── docs/
+│   ├── DESIGN.md                           # 詳細設計書・パイプライン設計
+│   └── SABERA_SDK_CHEATSHEET.md            # Sabera App SDK 1.2.1 Swift API まとめ
+└── LICENSE                                 # MIT License
 ```
 
 ---
@@ -119,5 +127,11 @@ xcodebuild build \
 
 ## 関連ドキュメント
 
-- [DESIGN.md](DESIGN.md) — 課題整理・機能一覧・パイプライン設計
-- [SABERA_SDK_CHEATSHEET.md](SABERA_SDK_CHEATSHEET.md) — Sabera App SDK 1.2.1 の Swift API・BLE 190 バイト制限などの注意点
+- [docs/DESIGN.md](docs/DESIGN.md) — 課題整理・機能一覧・パイプライン設計
+- [docs/SABERA_SDK_CHEATSHEET.md](docs/SABERA_SDK_CHEATSHEET.md) — Sabera App SDK 1.2.1 の Swift API・BLE 190 バイト制限などの注意点
+
+---
+
+## ライセンス
+
+[MIT License](LICENSE)

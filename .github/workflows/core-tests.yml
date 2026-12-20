@@ -1,0 +1,17 @@
+name: Core Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  acoustic-core-tests:
+    name: AcousticCore Unit Tests (macOS)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run AcousticCore test suite
+        run: ./scripts/run-core-tests.sh

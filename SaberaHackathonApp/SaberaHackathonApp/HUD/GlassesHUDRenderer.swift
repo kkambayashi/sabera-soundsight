@@ -29,13 +29,13 @@ final class GlassesHUDRenderer {
     private var pendingGraphicsTask: Task<Void, Never>?
 
     // SABERA 3-bit grayscale quantization (`value >> 5` -> 0...7)
-    private static let shadeDim: UInt8 = 40      // level 1: subtle translucent glass fill
-    private static let shadeSoft: UInt8 = 76     // level 2: gentle fade
-    private static let shadeMid: UInt8 = 112     // level 3: hairline divider / bar rim
-    private static let shadeBorder: UInt8 = 148  // level 4: crisp card outline
-    private static let shadeBright: UInt8 = 184  // level 5: glowing edge
-    private static let shadeHighlight: UInt8 = 216 // level 6: top bevel highlight
-    private static let shadeFull: UInt8 = 255    // level 7: peak phosphor green
+    private nonisolated static let shadeDim: UInt8 = 40       // level 1: subtle translucent glass fill
+    private nonisolated static let shadeSoft: UInt8 = 76      // level 2: gentle fade
+    private nonisolated static let shadeMid: UInt8 = 112      // level 3: hairline divider / bar rim
+    private nonisolated static let shadeBorder: UInt8 = 148   // level 4: crisp card outline
+    private nonisolated static let shadeBright: UInt8 = 184   // level 5: glowing edge
+    private nonisolated static let shadeHighlight: UInt8 = 216 // level 6: top bevel highlight
+    private nonisolated static let shadeFull: UInt8 = 255     // level 7: peak phosphor green
 
     init(sabera: SaberaService) {
         self.sabera = sabera
